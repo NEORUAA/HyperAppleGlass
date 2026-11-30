@@ -1,0 +1,75 @@
+name: Build Module
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Android build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Build and verify module ZIP
+        id: package
+        run: |
+          zip_path=$(./build.sh)
+          zip_name=$(basename "$zip_path")
+          unzip -t "$zip_path"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$zip_name" != "HyperAppleGlass-$GITHUB_REF_NAME.zip" ]]; then
+            printf 'Tag %s does not match %s\n' "$GITHUB_REF_NAME" "$zip_name" >&2
+            exit 1
+          fi
+          echo "path=$zip_path" >> "$GITHUB_OUTPUT"
+          echo "name=$zip_name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.name }}
+
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZIP_NAME: ${{ needs.build.outputs.name }}
+        run: |
+          if assets=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            if ! grep -Fxq "$ZIP_NAME" <<< "$assets"; then
+              gh release upload "$GITHUB_REF_NAME" "$ZIP_NAME"
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" "$ZIP_NAME" \
+              --verify-tag --title "Hyper Apple Glass $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+          fi

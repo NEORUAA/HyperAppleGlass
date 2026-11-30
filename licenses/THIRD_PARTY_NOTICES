@@ -1,0 +1,21 @@
+HyperRoundCorners
+Copyright Neoruaa and contributors
+Apache License 2.0 (LICENSE)
+https://github.com/NEORUAA/HyperRoundCorners/tree/v0.3.2
+
+The app scope, Zygisk loader, installation scripts, and WebUI were adapted from
+HyperRoundCorners.
+
+Glasmio
+Copyright Neoruaa and contributors
+Apache License 2.0 (LICENSE)
+https://github.com/NEORUAA/Glasmio
+
+The glass material implementation was adapted from Glasmio.
+
+Dobby
+Copyright Dobby contributors
+Apache License 2.0 (Dobby-Apache-2.0.txt)
+https://github.com/JingMatrix/Dobby
+
+Dobby installs the process-local MiGlass callbacks for the classic Zygisk ABI.
