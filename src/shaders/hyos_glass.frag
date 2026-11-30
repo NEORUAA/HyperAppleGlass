@@ -13,6 +13,7 @@ layout(location = 0) out vec4 fragColor;
 layout(set = 0, binding = 64, std140) uniform MiGlassParameters {
     vec2 uResolution;
     float lastMipLevel;
+    float tintAdjustment;  // std140 padding before uGeoPxSize in the stock block.
     vec3 uGeoPxSize;
     float uShapeEdgePx;
     float uShapeEdgePow;
@@ -343,6 +344,7 @@ float nativeAtlasLastLevel = 0.0;
 float nativeAtlasMipRow = 0.0;
 vec2 invAtlasTextureSize = vec2(1.0);
 vec2 nativeAtlasRadii = vec2(0.0);
+vec3 nativeAtlasBlurParameters = vec3(-25.0, 0.0, 0.0);
 vec4 nativeAtlasLensParameters = vec4(0.0);
 vec3 nativeAtlasFillWeights = vec3(0.0);
 vec4 face = vec4(0.0);
@@ -350,7 +352,6 @@ vec4 faceFill = vec4(0.0);
 float luminanceRollOff = 0.0;
 vec2 positionOnScreen = vec2(0.0);
 
-const vec3 nativeAtlasBlurParameters = vec3(-25.0, 0.0, 0.0);
 const float nativeAtlasOuterOpacity = .6;
 const float materialOpacity = 1.0;
 const vec4 nativeVibrantRow0 = vec4(1.1201999187, -.1894000024, -.0189999994, 0.0);
@@ -449,6 +450,19 @@ void main() {
     face = dark ? vec4(1.3, .125, 1.125, 1.0) : vec4(1.2, .4, 1.03, 1.0);
     faceFill = vec4(1.0, 1.0, 1.0, dark ? 0.0 : .2);
     luminanceRollOff = dark ? .4 : 0.0;
+    if (glass.tintAdjustment < 0.0) {
+        float clear = -glass.tintAdjustment;
+        nativeAtlasRadii.x = mix(5.0, .75, clear) * pointScale;
+        nativeAtlasFillWeights *= 1.0 - clear;
+        face.xyz = mix(face.xyz, vec3(1.06, .125, 1.08), clear);
+        faceFill.a *= 1.0 - clear;
+        luminanceRollOff *= 1.0 - clear;
+    } else if (glass.tintAdjustment > 0.0) {
+        float tinted = glass.tintAdjustment;
+        nativeAtlasBlurParameters.yz = vec2(tinted);
+        faceFill = dark ? vec4(0.0, 0.0, 0.0, .24 * tinted)
+                        : vec4(1.0, 1.0, 1.0, mix(.2, .42, tinted));
+    }
     vec2 atlasTextureSize = vec2(textureSize(mipAtlas, 0));
     invAtlasTextureSize = 1.0 / atlasTextureSize;
     nativeAtlasMipRow = atlasTextureSize.x == glass.mip0Size.x ? 1.0 : 0.0;

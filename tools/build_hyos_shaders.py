@@ -15,9 +15,9 @@ SHADERS = ROOT / "src" / "shaders"
 KERNELS = ROOT / "src" / "glasmio_kernels.h"
 
 GLASS_VARIANTS = (
-    ("Legacy", 1, (64, 65, 66, 67, 68), (8, 416, 420, 424)),
+    ("Legacy", 1, (64, 65, 66, 67, 68), (8, 12, 416, 420, 424)),
     ("Modern", 0, (64, 65, 66, 67),
-     (8, 352, 356, 360, 384, 400, 416, 424, 428, 432, 436, 440, 444, 448, 452, 456, 460)),
+     (8, 12, 352, 356, 360, 384, 400, 416, 424, 428, 432, 436, 440, 444, 448, 452, 456, 460)),
 )
 
 
@@ -101,7 +101,7 @@ def verify_interface(words, execution_model, expected_bindings, expected_offsets
     if expected_offsets is not None:
         uniform_block = next(variable for variable, binding in bindings.items() if binding == 64)
         block_offsets = sorted(offsets[pointers[variables[uniform_block]]].values())
-        if (block_offsets[1], *block_offsets[-(len(expected_offsets) - 1):]) != expected_offsets:
+        if (*block_offsets[1:3], *block_offsets[-(len(expected_offsets) - 2):]) != expected_offsets:
             raise ValueError(f"Unexpected MiGlass UBO offsets: {block_offsets}")
 
 

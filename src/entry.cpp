@@ -9,13 +9,18 @@
 
 #include <android/log.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -24,6 +29,7 @@ namespace {
 constexpr char kLogTag[] = "HyperAppleGlass";
 constexpr char kScopeFile[] = "scope.conf";
 constexpr char kSystemPackagesFile[] = "system-packages.list";
+constexpr char kClarityFile[] = "clarity.conf";
 constexpr char kDefaultModuleDir[] = "/data/adb/modules/hyperappleglass";
 constexpr size_t kMaxScopeBytes = 16 * 1024;
 constexpr size_t kMaxSystemPackageBytes = 128 * 1024;
@@ -60,6 +66,23 @@ std::string readConfig(int directory, const char* name, size_t limit, bool* vali
         *valid = fullyRead;
     }
     return config;
+}
+
+std::uint32_t readClarity(int directory) {
+    const auto config = readConfig(directory, kClarityFile, 16);
+    constexpr std::string_view whitespace = " \t\r\n";
+    const auto start = config.find_first_not_of(whitespace);
+    if (start == std::string::npos) {
+        return hyperapple::kDefaultGlassClarity;
+    }
+    const auto* first = config.data() + start;
+    const auto* last = config.data() + config.find_last_not_of(whitespace) + 1;
+    std::uint32_t value = 0;
+    const auto [end, error] = std::from_chars(first, last, value);
+    if (error != std::errc{} || end != last || value > 100) {
+        return hyperapple::kDefaultGlassClarity;
+    }
+    return ((value + 2) / 5) * 5;
 }
 
 std::string_view nextField(std::string_view& text, char separator) {
@@ -229,15 +252,20 @@ std::string appPackage(JNIEnv* env, const zygisk::AppSpecializeArgs& args) {
     return package;
 }
 
-bool permitsZygiskScope(zygisk::Api* api, JNIEnv* env, const zygisk::AppSpecializeArgs& args,
-                        std::string_view package) {
+struct AppSettings {
+    bool permits;
+    std::uint32_t clarity = hyperapple::kDefaultGlassClarity;
+};
+
+AppSettings zygiskAppSettings(zygisk::Api* api, JNIEnv* env, const zygisk::AppSpecializeArgs& args,
+                              std::string_view package) {
     const int directory = api->getModuleDir();
     if (directory < 0) {
         const auto match = matchScope({}, package);
         if (match == ScopeMatch::SystemPackage) {
-            return hasSystemPartition(readJavaString(env, args.se_info));
+            return {hasSystemPartition(readJavaString(env, args.se_info))};
         }
-        return permitsScope(match, package, {});
+        return {permitsScope(match, package, {})};
     }
     bool scopeValid = false;
     const auto config = readConfig(directory, kScopeFile, kMaxScopeBytes, &scopeValid);
@@ -248,8 +276,9 @@ bool permitsZygiskScope(zygisk::Api* api, JNIEnv* env, const zygisk::AppSpeciali
         permits = hasSystemPartition(readJavaString(env, args.se_info)) ||
             containsField(readConfig(directory, kSystemPackagesFile, kMaxSystemPackageBytes), '\n', package);
     }
+    const auto clarity = permits ? readClarity(directory) : hyperapple::kDefaultGlassClarity;
     close(directory);
-    return permits;
+    return {permits, clarity};
 }
 
 class AppleGlassModule final : public zygisk::ModuleBase {
@@ -266,11 +295,13 @@ public:
             return;
         }
         const auto package = appPackage(env_, *args);
-        if (!permitsZygiskScope(api_, env_, *args, package)) {
+        const auto settings = zygiskAppSettings(api_, env_, *args, package);
+        if (!settings.permits) {
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
-        const auto result = hyperapple::installGlassMaterial({}, vm_, package == "com.android.systemui", true);
+        const auto result = hyperapple::installGlassMaterial(
+            settings.clarity, {}, vm_, package == "com.android.systemui", true);
         if (result == hyperapple::InstallResult::Skipped) {
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
@@ -282,8 +313,8 @@ public:
             hyperapple::glassDiagnosticsEnabled() && args->nice_name) {
             const auto name = readJavaString(env_, args->nice_name);
             if (!name.empty()) {
-                __android_log_print(ANDROID_LOG_DEBUG, kLogTag, "Installed Zygisk MiGlass material in %s",
-                                    name.c_str());
+                __android_log_print(ANDROID_LOG_DEBUG, kLogTag, "Installed Zygisk MiGlass material in %s clarity=%u",
+                                    name.c_str(), settings.clarity);
             }
         }
     }
@@ -300,14 +331,24 @@ private:
 
 std::string hyosScope;
 std::string hyosSystemPackages;
+std::uint32_t hyosClarity = hyperapple::kDefaultGlassClarity;
 hyperapple::GlassHookBackend hyosBackend;
 hyperapple::HyosPltHook hyosPltHook;
+const ZygiskNextAPI* hyosApi;
+void* hyosModuleHandle;
 
 struct ScopeLengths {
     uint32_t scope;
     uint32_t systemPackages;
 };
 
+enum class CompanionRequest : std::uint8_t {
+    Scope = 1,
+    Clarity = 2,
+};
+
+constexpr std::uint32_t kClarityReplyTag = UINT32_MAX;
+constexpr int kLegacyRequestWaitMs = 50;
 constexpr timeval kScopeSocketTimeout{1, 0};
 
 bool sendAll(int fd, const void* data, size_t length) {
@@ -340,45 +381,140 @@ bool receiveAll(int fd, void* data, size_t length) {
 
 void onZnCompanionLoaded() {}
 
-void onZnScopeConnected(int fd) {
-    // Send only this module's two fixed files. The client supplies no input.
+void sendHyosScope(int fd, int directory) {
+    bool scopeValid = false;
+    const auto scope = readConfig(directory, kScopeFile, kMaxScopeBytes, &scopeValid);
+    if (!scopeValid) {
+        return;
+    }
+    const auto systemPackages = readConfig(directory, kSystemPackagesFile, kMaxSystemPackageBytes);
+    const auto clarity = readClarity(directory);
+    const ScopeLengths lengths{
+        static_cast<uint32_t>(scope.size()),
+        static_cast<uint32_t>(systemPackages.size()),
+    };
+    if (sendAll(fd, &lengths, sizeof(lengths)) &&
+        sendAll(fd, scope.data(), scope.size()) &&
+        sendAll(fd, systemPackages.data(), systemPackages.size())) {
+        sendAll(fd, &clarity, sizeof(clarity));
+    }
+}
+
+void onZnSettingsConnected(int fd) {
+    // Legacy clients wait for the scope without sending a request.
+    CompanionRequest request = CompanionRequest::Scope;
+    pollfd pending{fd, POLLIN, 0};
+    if (poll(&pending, 1, kLegacyRequestWaitMs) > 0) {
+        recv(fd, &request, sizeof(request), MSG_DONTWAIT);
+    }
     const int directory = open(kDefaultModuleDir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (directory >= 0) {
-        bool scopeValid = false;
-        const auto scope = readConfig(directory, kScopeFile, kMaxScopeBytes, &scopeValid);
-        const auto systemPackages = readConfig(directory, kSystemPackagesFile, kMaxSystemPackageBytes);
-        close(directory);
-        const ScopeLengths lengths{
-            static_cast<uint32_t>(scope.size()),
-            static_cast<uint32_t>(systemPackages.size()),
-        };
-        if (scopeValid &&
-            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &kScopeSocketTimeout,
-                       sizeof(kScopeSocketTimeout)) == 0 &&
-            sendAll(fd, &lengths, sizeof(lengths)) &&
-            sendAll(fd, scope.data(), scope.size())) {
-            sendAll(fd, systemPackages.data(), systemPackages.size());
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &kScopeSocketTimeout,
+                       sizeof(kScopeSocketTimeout)) == 0) {
+            if (request == CompanionRequest::Clarity) {
+                const std::uint32_t reply[]{kClarityReplyTag, readClarity(directory)};
+                sendAll(fd, reply, sizeof(reply));
+            } else {
+                sendHyosScope(fd, directory);
+            }
         }
+        close(directory);
     }
     close(fd);
 }
 
+int connectHyosSettings(void* handle, const ZygiskNextAPI* api, CompanionRequest request) {
+    const int fd = api->connectCompanion ? api->connectCompanion(handle) : -1;
+    if (fd >= 0) {
+        // An older companion can send its response and close before reading a request.
+        sendAll(fd, &request, sizeof(request));
+    }
+    return fd;
+}
+
+bool receiveCompanionHeader(int fd, void* header, size_t length) {
+    return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &kScopeSocketTimeout, sizeof(kScopeSocketTimeout)) == 0 &&
+        receiveAll(fd, header, length);
+}
+
+bool validScopeLengths(ScopeLengths lengths) {
+    return lengths.scope <= kMaxScopeBytes && lengths.systemPackages <= kMaxSystemPackageBytes;
+}
+
+bool validClarity(std::uint32_t clarity) {
+    return clarity <= 100 && clarity % 5 == 0;
+}
+
+std::optional<std::uint32_t> receiveClarity(int fd) {
+    // A companion already running during an upgrade may only send the scope.
+    std::uint32_t clarity = 0;
+    if (receiveAll(fd, &clarity, sizeof(clarity)) && validClarity(clarity)) {
+        return clarity;
+    }
+    return std::nullopt;
+}
+
 bool receiveHyosScope(int fd) {
     ScopeLengths lengths{};
-    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &kScopeSocketTimeout,
-                   sizeof(kScopeSocketTimeout)) != 0 ||
-        !receiveAll(fd, &lengths, sizeof(lengths)) ||
-        lengths.scope > kMaxScopeBytes || lengths.systemPackages > kMaxSystemPackageBytes) {
+    if (!receiveCompanionHeader(fd, &lengths, sizeof(lengths)) || !validScopeLengths(lengths)) {
         return false;
     }
     hyosScope.resize(lengths.scope);
     hyosSystemPackages.resize(lengths.systemPackages);
-    return receiveAll(fd, hyosScope.data(), hyosScope.size()) &&
-           receiveAll(fd, hyosSystemPackages.data(), hyosSystemPackages.size());
+    if (!receiveAll(fd, hyosScope.data(), hyosScope.size()) ||
+        !receiveAll(fd, hyosSystemPackages.data(), hyosSystemPackages.size())) {
+        return false;
+    }
+    hyosClarity = receiveClarity(fd).value_or(hyperapple::kDefaultGlassClarity);
+    return true;
+}
+
+struct HyosAppClarity {
+    std::uint32_t value = hyosClarity;
+    const char* source = "inherited";
+};
+
+HyosAppClarity receiveHyosAppClarity(int fd) {
+    std::uint32_t reply[2]{};
+    if (!receiveCompanionHeader(fd, reply, sizeof(reply))) {
+        return {};
+    }
+    if (reply[0] == kClarityReplyTag) {
+        return validClarity(reply[1]) ? HyosAppClarity{reply[1], "compact"} : HyosAppClarity{};
+    }
+
+    // An older companion sends the full scope response regardless of the request.
+    const ScopeLengths lengths{reply[0], reply[1]};
+    if (!validScopeLengths(lengths)) {
+        return {};
+    }
+    std::array<char, 4096> buffer;
+    std::size_t remaining = static_cast<std::size_t>(lengths.scope) + lengths.systemPackages;
+    while (remaining != 0) {
+        const auto chunk = std::min(remaining, buffer.size());
+        if (!receiveAll(fd, buffer.data(), chunk)) {
+            return {};
+        }
+        remaining -= chunk;
+    }
+    if (const auto clarity = receiveClarity(fd)) {
+        return {*clarity, "legacy"};
+    }
+    return {};
+}
+
+HyosAppClarity readHyosAppClarity() {
+    const int fd = connectHyosSettings(hyosModuleHandle, hyosApi, CompanionRequest::Clarity);
+    if (fd < 0) {
+        return {};
+    }
+    const auto clarity = receiveHyosAppClarity(fd);
+    close(fd);
+    return clarity;
 }
 
 bool loadHyosScope(void* handle, const ZygiskNextAPI* api) {
-    const int fd = api->connectCompanion ? api->connectCompanion(handle) : -1;
+    const int fd = connectHyosSettings(handle, api, CompanionRequest::Scope);
     if (fd < 0) {
         return false;
     }
@@ -404,12 +540,18 @@ void onHyosAppSpecialized(const ZnHyosAppSpecializeArgs* args) {
     if (!permits) {
         return;
     }
-    const auto result = hyperapple::installGlassMaterial(hyosBackend);
+    const auto clarity = readHyosAppClarity();
+    if (diagnostics) {
+        __android_log_print(ANDROID_LOG_DEBUG, kLogTag,
+                            "HyOS material setting process=%s clarity=%u source=%s",
+                            process, clarity.value, clarity.source);
+    }
+    const auto result = hyperapple::installGlassMaterial(clarity.value, hyosBackend);
     if (result == hyperapple::InstallResult::Installed && diagnostics) {
         __android_log_print(ANDROID_LOG_DEBUG, kLogTag,
                             "Installed HyOS HWUI MiGlass material in %s", process);
     }
-    hyperapple::installHyosGlassMaterial(hyosBackend, hyosPltHook);
+    hyperapple::installHyosGlassMaterial(clarity.value, hyosBackend, hyosPltHook);
 }
 
 void onZnLoaded(void* handle, const ZygiskNextAPI* api) {
@@ -421,11 +563,13 @@ void onZnLoaded(void* handle, const ZygiskNextAPI* api) {
         runtime->api_version < ZYGISK_NEXT_HYOS_API_VERSION || !runtime->registerModule) {
         return;
     }
-    // Snapshot the rules before forking so child processes need no socket or file access.
+    // Apply the inherited scope before any companion connection in the child.
     if (!loadHyosScope(handle, api)) {
         __android_log_write(ANDROID_LOG_WARN, kLogTag, "Could not read HyOS scope from the ZN companion");
         return;
     }
+    hyosApi = api;
+    hyosModuleHandle = handle;
     hyosBackend = {api->inlineHook, api->inlineUnhook};
     hyosPltHook = api->pltHook;
     // Apply the material in each matching child process.
@@ -445,6 +589,6 @@ REGISTER_ZYGISK_MODULE(AppleGlassModule)
 extern "C" {
 ZygiskNextModule zn_module{ZYGISK_NEXT_API_VERSION, onZnLoaded};
 ZygiskNextCompanionModule zn_companion_module{
-    ZYGISK_NEXT_API_VERSION, onZnCompanionLoaded, onZnScopeConnected,
+    ZYGISK_NEXT_API_VERSION, onZnCompanionLoaded, onZnSettingsConnected,
 };
 }

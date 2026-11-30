@@ -4,12 +4,12 @@ fi
 
 set_perm "$MODPATH/system-packages" 0 0 0755 || abort "Could not set system-packages permissions."
 
-# Preserve the active manager configuration and its system package snapshot.
-for scope_file in scope.conf system-packages.list; do
-    previous_scope_file="/data/adb/modules/hyperappleglass/$scope_file"
-    if [ ! -e "$MODPATH/$scope_file" ] &&
-        [ ! -L "$previous_scope_file" ] && [ -f "$previous_scope_file" ]; then
-        cp -p "$previous_scope_file" "$MODPATH/$scope_file" || abort "Could not preserve $scope_file."
+# Preserve the active settings and their system package snapshot.
+for config_file in scope.conf system-packages.list clarity.conf; do
+    previous_config_file="/data/adb/modules/hyperappleglass/$config_file"
+    if [ ! -e "$MODPATH/$config_file" ] &&
+        [ ! -L "$previous_config_file" ] && [ -f "$previous_config_file" ]; then
+        cp -p "$previous_config_file" "$MODPATH/$config_file" || abort "Could not preserve $config_file."
     fi
 done
 

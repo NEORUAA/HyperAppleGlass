@@ -13,6 +13,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: "28.2.13676358"
     outputs:
       name: ${{ steps.package.outputs.name }}
     steps:
@@ -23,11 +25,12 @@ jobs:
       - name: Install Android build tools
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;28.2.13676358" "cmake;3.22.1"
+            "ndk;$NDK_VERSION" "cmake;3.22.1"
 
       - name: Build and verify module ZIP
         id: package
         run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           zip_path=$(./build.sh)
           zip_name=$(basename "$zip_path")
           unzip -t "$zip_path"

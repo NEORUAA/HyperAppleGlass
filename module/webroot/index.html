@@ -11,9 +11,15 @@
   <script src="settings.js" defer></script>
 </head>
 <body>
-  <main>
+  <main id="settings-home">
     <h1>Hyper Apple Glass</h1>
     <form id="settings">
+      <div class="group">
+        <button id="open-glass-page" class="row" type="button">
+          <span>液态玻璃通透度</span>
+          <span class="row-tail"><small id="glass-clarity-summary"></small><i class="chevron" aria-hidden="true"></i></span>
+        </button>
+      </div>
       <section aria-labelledby="scope-title">
         <h2 class="section-title" id="scope-title">应用范围</h2>
         <fieldset id="mode-controls" disabled>
@@ -82,13 +88,104 @@
       </div>
     </form>
   </main>
+  <main id="glass-page" aria-labelledby="glass-page-title" hidden>
+    <header class="glass-page-header">
+      <button id="back-to-settings" class="secondary" type="button" aria-label="返回设置">
+        <img class="glass-symbol" src="icons/chevron.left.svg" width="24" height="24" alt="">
+      </button>
+      <h1 id="glass-page-title" tabindex="-1">液态玻璃通透度</h1>
+    </header>
+    <div id="glass-preview" class="glass-preview">
+      <svg class="glass-filter-definitions" width="0" height="0" aria-hidden="true">
+        <defs>
+          <filter id="glass-backdrop" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+            <feGaussianBlur id="glass-primary-blur" in="SourceGraphic" stdDeviation="5"
+              edgeMode="duplicate" result="primary"/>
+            <feGaussianBlur in="SourceGraphic" stdDeviation="8" edgeMode="duplicate" result="fill"/>
+            <feBlend id="glass-fill-blend" in="primary" in2="fill" mode="lighten" result="minmax"/>
+            <feComposite id="glass-blend-weights" in="primary" in2="minmax" operator="arithmetic"
+              k2=".05" k3=".45" result="weighted"/>
+            <feComposite id="glass-fill-weight" in="weighted" in2="fill" operator="arithmetic" k2="1" k3=".5"/>
+          </filter>
+          <filter id="glass-light-face" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+            <feColorMatrix id="glass-light-tone"/>
+          </filter>
+          <filter id="glass-dark-face" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+            <feColorMatrix result="luma" values="
+              .2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  .2126 .7152 .0722 0 0  0 0 0 1 0"/>
+            <feComponentTransfer in="luma" result="tone">
+              <feFuncR id="glass-dark-gain" type="table" tableValues="1 1"/>
+              <feFuncG id="glass-dark-offset" type="table" tableValues=".375 .375"/>
+            </feComponentTransfer>
+            <feColorMatrix in="tone" result="gain" values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 1 0"/>
+            <feColorMatrix in="tone" result="offset" values="0 1 0 0 0  0 1 0 0 0  0 1 0 0 0  0 0 0 1 0"/>
+            <feComposite in="SourceGraphic" in2="gain" operator="arithmetic" k1="1" result="scaled"/>
+            <feComposite id="glass-dark-tone" in="scaled" in2="offset" operator="arithmetic" k2="1.3" k3="1" k4="-.25"/>
+          </filter>
+          <filter id="glass-edge-light" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+            <feColorMatrix id="glass-edge-tone"/>
+          </filter>
+        </defs>
+      </svg>
+      <div id="glass-preview-scroller" role="region" aria-label="可滚动的玻璃效果预览" tabindex="0">
+        <img class="glass-preview-hero" src="glass-preview.webp" width="840" height="840" alt="">
+        <article class="glass-preview-article">
+          <header>
+            <h2>欢迎来到光影展馆</h2>
+            <p class="glass-preview-location">阿尔卑斯山麓</p>
+            <p>沿着水庭步入展馆，探索玻璃与木材如何映出随光线变化的山间庭院。</p>
+          </header>
+          <section>
+            <img id="glass-preview-first-detail" class="glass-preview-detail"
+              src="glass-preview-detail.webp" width="760" height="570" alt="">
+            <h3>建筑</h3>
+            <p>木梁从玻璃外墙伸向庭院，在步道上留下一道随日光移动的阴影。</p>
+          </section>
+          <section>
+            <img class="glass-preview-detail" src="glass-preview-pond.webp" width="720" height="480" alt="" loading="lazy">
+            <h3>水庭</h3>
+            <p>倒映着山峰的浅池紧贴展馆，让窗内的景色延伸到水面。</p>
+          </section>
+          <section>
+            <img class="glass-preview-detail glass-preview-detail-portrait" src="glass-preview-prism.webp"
+              width="720" height="800" alt="" loading="lazy">
+            <h3>虹光</h3>
+            <p>阳光穿过玻璃，在石墙和地面投下一道细长的彩色光带。</p>
+          </section>
+        </article>
+      </div>
+      <div class="glass-preview-controls" aria-hidden="true">
+        <span class="glass-preview-control glass-preview-filter">
+          <img class="glass-symbol" src="icons/line.3.horizontal.decrease.svg" width="24" height="24" alt="">
+        </span>
+        <span class="glass-preview-control glass-preview-search">
+          <img class="glass-symbol" src="icons/magnifyingglass.svg" width="24" height="24" alt="">
+          <span class="glass-preview-search-label">搜索</span>
+        </span>
+      </div>
+    </div>
+    <section aria-label="调节通透度">
+      <div class="group glass-clarity-controls">
+        <input id="glass-clarity" type="range" min="0" max="100" step="1" value="50"
+          aria-label="玻璃通透度" aria-describedby="glass-clarity-help">
+        <div class="glass-clarity-labels" aria-hidden="true">
+          <span>通透</span><span>增色</span>
+        </div>
+      </div>
+      <p class="group-note" id="glass-clarity-help">向左可看清更多背景，向右可增强玻璃表面的色调和内容对比度。</p>
+    </section>
+    <div class="save-bar">
+      <p id="glass-status" role="status" aria-live="polite"></p>
+      <button id="glass-save" type="button" disabled>保存</button>
+    </div>
+  </main>
   <dialog id="transfer" class="sheet" aria-labelledby="transfer-title">
     <header class="sheet-header">
       <h2 id="transfer-title" tabindex="-1" autofocus></h2>
       <button id="close-transfer" class="secondary close-button" type="button" aria-label="关闭"></button>
     </header>
     <div class="sheet-content">
-      <textarea id="transfer-content" rows="8" maxlength="16384" spellcheck="false"
+      <textarea id="transfer-content" rows="8" maxlength="16396" spellcheck="false"
         autocapitalize="none" autocomplete="off" aria-label="配置文本"></textarea>
       <p id="transfer-status" role="status" aria-live="polite"></p>
       <input id="transfer-file" type="file" aria-label="选择配置文件" hidden>

@@ -25,6 +25,7 @@ struct DemoMaterialInputs {
     std::array<float, 4> cornerRadii{};  // Top-left, top-right, bottom-right, bottom-left.
     float density = 1.0f;
     float captureScale = 1.0f;
+    float tintAdjustment = 0.0f;
     DemoMaterial material = DemoMaterial::GlassButton;
     std::array<float, 2> captureOrigin{};  // Position of the surface in the mip-0 capture.
     std::array<float, 2> atlasBaseSize{};
@@ -141,6 +142,27 @@ inline DemoMaterialUniforms makeDemoMaterialUniforms(const DemoMaterialInputs& i
     result.faceFill = {1.0f, 1.0f, 1.0f, input.dark ? 0.0f : 0.2f};
     const float darkRollOff = input.material == DemoMaterial::RegularMedium ? 0.65f : 0.4f;
     result.luminanceRollOff = input.dark ? darkRollOff : 0.0f;
+    if (input.tintAdjustment < 0.0f) {
+        // Move the face toward Glasmio Clear without changing the lens or OEM tint.
+        const float clear = -input.tintAdjustment;
+        result.nativeAtlasRadii[0] = std::lerp(5.0f, 0.75f, clear) * point;
+        for (auto& weight : result.nativeAtlasFillWeights) {
+            weight *= 1.0f - clear;
+        }
+        result.face[0] = std::lerp(result.face[0], 1.06f, clear);
+        result.face[1] = std::lerp(result.face[1], 0.125f, clear);
+        result.face[2] = std::lerp(result.face[2], 1.08f, clear);
+        result.faceFill[3] *= 1.0f - clear;
+        result.luminanceRollOff *= 1.0f - clear;
+    } else if (input.tintAdjustment > 0.0f) {
+        const float tinted = input.tintAdjustment;
+        const float frost = std::lerp(faceFrost, 1.0f, tinted);
+        result.nativeAtlasBlurParameters[1] = frost;
+        result.nativeAtlasBlurParameters[2] = frost;
+        result.faceFill = input.dark
+            ? std::array{0.0f, 0.0f, 0.0f, 0.24f * tinted}
+            : std::array{1.0f, 1.0f, 1.0f, std::lerp(0.2f, 0.42f, tinted)};
+    }
     for (std::size_t row = 0; row < result.tintRows.size(); ++row) {
         result.tintRows[row][row] = 1.0f;
     }

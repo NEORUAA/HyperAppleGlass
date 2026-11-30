@@ -73,7 +73,8 @@ constexpr std::array<std::string_view, 6> kShadeBackdropNodes{
     kCombinedShadeContainer, kControlCenterContainer, kNotificationContainer,
     "ControlCenterWindowViewImpl", "ShadeBackgroundView", "BlurProviderView",
 };
-constexpr float kBackdropRadiusScale = 0.45f;
+constexpr float kDefaultBackdropRadiusScale = 0.45f;
+constexpr float kBackdropRadiusScaleRange = 0.35f;
 
 std::atomic<bool> active;
 void* originalMake;
@@ -88,6 +89,8 @@ JavaVM* javaVm;
 bool diagnostics;
 bool shadeMaterialsEnabled;
 bool discoverWindowBackdrops;
+float tintAdjustment;
+float backdropRadiusScale;
 
 enum class WindowBackdrop { Unregistered, Registered, Blurred };
 
@@ -346,7 +349,7 @@ bool setBackgroundBlurRadius(void* node, int radius) {
         if (shade || window != WindowBackdrop::Unregistered) {
             char value[PROP_VALUE_MAX]{};
             if (debugMaterialOverride(value) != "oem") {
-                const int adjusted = std::max(1, static_cast<int>(std::lround(radius * kBackdropRadiusScale)));
+                const int adjusted = std::max(1, static_cast<int>(std::lround(radius * backdropRadiusScale)));
                 static std::atomic<unsigned> reports;
                 if (diagnostics && (radius >= 120 || reports.fetch_add(1, std::memory_order_relaxed) < 24)) {
                     const auto label = shade ? name : demoHwui.shade.renderNodeName(node);
@@ -653,6 +656,7 @@ bool drawGlass(void* self, void* canvas, std::uint8_t alpha) {
     const auto config = displayConfiguration();
     DemoMaterialInputs inputs;
     inputs.material = selectMaterial(containerOwner);
+    inputs.tintAdjustment = tintAdjustment;
     shape.color = readMiGlassColor(parameters, GlassPath::Background);
     inputs.density = config.density;
     inputs.dark = config.dark;
@@ -737,6 +741,7 @@ bool renderClockGlass(void* canvas, const DemoRect& source, const DemoRect& dest
     const auto config = displayConfiguration();
     DemoMaterialInputs inputs;
     inputs.material = clockBackdrop->material;
+    inputs.tintAdjustment = tintAdjustment;
     shape.color = readMiGlassColor(parameters, GlassPath::Clock);
     inputs.density = config.density;
     inputs.dark = config.dark;
@@ -814,8 +819,8 @@ void unregisterWindowBackdrop(std::uint64_t nodeId) {
     }
 }
 
-InstallResult installGlassMaterial(GlassHookBackend backend, JavaVM* vm, bool systemUi,
-                                   bool discoverWindows) {
+InstallResult installGlassMaterial(std::uint32_t clarity, GlassHookBackend backend, JavaVM* vm,
+                                  bool systemUi, bool discoverWindows) {
     static std::mutex installMutex;
     static bool retained = false;
     const std::lock_guard lock(installMutex);
@@ -838,6 +843,8 @@ InstallResult installGlassMaterial(GlassHookBackend backend, JavaVM* vm, bool sy
     demoHwui = resolved;
     diagnostics = glassDiagnosticsEnabled();
     javaVm = vm;
+    tintAdjustment = glassTintAdjustment(clarity);
+    backdropRadiusScale = kDefaultBackdropRadiusScale + kBackdropRadiusScaleRange * tintAdjustment;
     char density[PROP_VALUE_MAX]{};
     if (property("persist.sys.sf.lcd_density", density).empty()) {
         property("ro.sf.lcd_density", density);

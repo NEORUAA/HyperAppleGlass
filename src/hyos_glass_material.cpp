@@ -121,6 +121,7 @@ void* originalEmplace;
 void* originalLegacyBindRefract;
 void* originalModernBindRefract;
 bool diagnostics;
+float tintAdjustment;
 std::atomic<bool> replacementActive;
 std::atomic<unsigned> replacedCalls;
 std::atomic<unsigned> baseLeaseMisses;
@@ -879,8 +880,8 @@ void onEmplace(void* output, void* host, const void* uniform, std::size_t size, 
             alignas(16) std::array<std::byte, kModernUniformSize + kModernTintUniformSize> bytes;
             std::memcpy(bytes.data(), uniform, size);
             std::memcpy(bytes.data() + (legacy ? 420 : 356), extension.data(), sizeof(extension));
-            const float lastMip = static_cast<float>(capture.atlas.layout.levelCount - 1);
-            std::memcpy(bytes.data() + 8, &lastMip, sizeof(lastMip));
+            const std::array sampling{static_cast<float>(capture.atlas.layout.levelCount - 1), tintAdjustment};
+            std::memcpy(bytes.data() + 8, sampling.data(), sizeof(sampling));
             if (!legacy) {
                 std::memcpy(bytes.data() + size, &currentGlass->modernTint, sizeof(currentGlass->modernTint));
                 size += sizeof(currentGlass->modernTint);
@@ -1271,7 +1272,8 @@ int findAppRuntime(dl_phdr_info* image, std::size_t, void* result) {
 
 } // namespace
 
-void installHyosGlassMaterial(GlassHookBackend backend, HyosPltHook pltHook) {
+void installHyosGlassMaterial(std::uint32_t clarity, GlassHookBackend backend, HyosPltHook pltHook) {
+    tintAdjustment = glassTintAdjustment(clarity);
     if (pltHook) {
         void* runtime = nullptr;
         dl_iterate_phdr(findAppRuntime, &runtime);

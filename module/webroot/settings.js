@@ -1,17 +1,29 @@
 "use strict";
 
-const configPath = "/data/adb/modules/hyperappleglass/scope.conf";
+const moduleId = "hyperappleglass";
+const configPath = `/data/adb/modules/${moduleId}/scope.conf`;
+const clarityPath = `/data/adb/modules/${moduleId}/clarity.conf`;
+const pendingUpdateStatus = 78;
+const pendingUpdateMessage = "模块有待生效的更新，重启设备后再保存。";
+const defaultClarity = 50;
 const maxBytes = 16 * 1024;
-const downloadName = "HyperAppleGlass-scope.conf";
+const maxBackupBytes = maxBytes + "clarity=100\n".length;
+const downloadName = "HyperAppleGlass-config.conf";
 const packageName = /^(?:android|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)$/;
 const ruleNames = ["system", "xiaomi", "miui"];
 const modeNames = { exclude: "黑名单", include: "白名单" };
 
-const configCommand = `
+const configCommand = (path = configPath) => `
 set -e
-config='${configPath}'
+config='${path}'
 test ! -L "$config"
 test ! -e "$config" || test -f "$config"
+`;
+
+const configWriteCommand = path => `${configCommand(path)}
+if [ -d '/data/adb/modules_update/${moduleId}' ]; then
+  exit ${pendingUpdateStatus}
+fi
 `;
 
 let callbackCount = 0;
@@ -38,7 +50,9 @@ function exec(command) {
       if (Number(code) === 0) {
         resolve(stdout ?? "");
       } else {
-        reject(new Error(stderr || `KernelSU command exited with status ${code}`));
+        const error = new Error(stderr || `KernelSU command exited with status ${code}`);
+        error.exitCode = Number(code);
+        reject(error);
       }
     };
     try {
@@ -64,7 +78,7 @@ function normalizePackages(input, mode) {
   return Array.from(packages);
 }
 
-function parseConfig(content) {
+function parseConfig(content, allowClarity = false) {
   const config = { mode: "include", rules: [...ruleNames], exclude: [], include: [] };
   for (const row of content.split("\n")) {
     const line = row.trim();
@@ -80,6 +94,12 @@ function parseConfig(content) {
       config.rules = ruleNames.filter(rule => rules.includes(rule));
     } else if ((key === "exclude" || key === "include") && packageName.test(value)) {
       config[key].push(value);
+    } else if (allowClarity && key === "clarity") {
+      const clarity = Number(value);
+      if (config.clarity !== undefined || !/^(?:100|[1-9]?\d)$/.test(value) || materialClarity(clarity) !== clarity) {
+        throw new Error("Invalid material setting");
+      }
+      config.clarity = clarity;
     } else {
       throw new Error("Invalid scope configuration");
     }
@@ -122,6 +142,7 @@ const copyConfig = byId("copy-config");
 const downloadConfig = byId("download-config");
 let savedState = "";
 let busy = true;
+let importedClarity = false;
 
 function currentState() {
   return {
@@ -148,6 +169,18 @@ function showStatus(message, isError = false) {
   status.dataset.error = String(isError);
 }
 
+function pendingImportedClarity() {
+  if (!importedClarity) return null;
+  const value = materialClarity(glassClarity.valueAsNumber);
+  return !clarityLoaded || value !== savedClarity ? value : null;
+}
+
+function updateSaveControls(scopeChanged = JSON.stringify(currentState()) !== savedState) {
+  const clarity = pendingImportedClarity();
+  save.disabled = busy || (clarity !== null ? clarityBusy : !scopeChanged);
+  exportButton.disabled = busy || clarityBusy;
+}
+
 function updateControls() {
   const state = currentState();
   byId("exclude-panel").hidden = state.mode === "include";
@@ -163,9 +196,8 @@ function updateControls() {
   selectApps.disabled = busy;
   editors.exclude.disabled = busy;
   editors.include.disabled = busy;
-  save.disabled = busy || JSON.stringify(state) === savedState;
+  updateSaveControls(JSON.stringify(state) !== savedState);
   importButton.disabled = busy;
-  exportButton.disabled = busy;
 }
 
 form.addEventListener("input", () => {
@@ -207,15 +239,24 @@ form.addEventListener("submit", async event => {
   const draft = readDraft();
   if (!draft) return;
   const { config, content } = draft;
+  const saveScope = JSON.stringify(currentState()) !== savedState;
+  const clarity = pendingImportedClarity();
+  const savedRevision = clarityRevision;
   busy = true;
+  if (clarity !== null) {
+    clarityBusy = true;
+    updateGlassPreview();
+  }
   updateControls();
   showStatus("正在保存…");
+  let scopeSaved = false;
   try {
-    // Only validated application IDs and fixed configuration tokens reach the shell.
-    const prepareSystemRule = config.mode === "include" && config.rules.includes("system")
-      ? 'sh "${config%/*}/service.sh" --once || test -s "${config%/*}/system-packages.list"'
-      : "";
-    await exec(`${configCommand}
+    if (saveScope) {
+      // Only validated application IDs and fixed configuration tokens reach the shell.
+      const prepareSystemRule = config.mode === "include" && config.rules.includes("system")
+        ? 'sh "${config%/*}/service.sh" --once || test -s "${config%/*}/system-packages.list"'
+        : "";
+      await exec(`${configWriteCommand()}
 ${prepareSystemRule}
 umask 077
 temp=$(mktemp "$config.XXXXXX")
@@ -223,13 +264,30 @@ trap 'rm -f "$temp"' EXIT
 printf '%s' '${content}' > "$temp"
 mv -fT "$temp" "$config"
 `);
-    applyState(config);
-    savedState = JSON.stringify(currentState());
-    showStatus("已保存。普通应用在进程重启后生效，HyOS 应用需重启设备。");
+      applyState(config);
+      savedState = JSON.stringify(currentState());
+      scopeSaved = true;
+    }
+    if (clarity !== null) {
+      await writeClarity(clarity, savedRevision);
+    }
+    if (scopeSaved && clarity !== null) {
+      showStatus("应用范围和通透度已保存。重启设备后全部生效。");
+    } else if (scopeSaved) {
+      showStatus("已保存。普通应用在进程重启后生效，HyOS 应用需重启设备。");
+    } else {
+      showStatus("通透度已保存。重启相关应用或设备后生效。");
+    }
   } catch (error) {
     console.error(error);
-    showStatus("保存失败，请重试。", true);
+    const message = error.exitCode === pendingUpdateStatus ? pendingUpdateMessage
+      : scopeSaved ? "通透度保存失败，请重试。" : "保存失败，请重试。";
+    showStatus(scopeSaved ? `应用范围已保存。${message}` : message, true);
   } finally {
+    if (clarity !== null) {
+      clarityBusy = false;
+      updateGlassPreview();
+    }
     busy = false;
     updateControls();
   }
@@ -239,7 +297,7 @@ async function load() {
   showStatus("正在读取…");
   let content;
   try {
-    content = await exec(`${configCommand}
+    content = await exec(`${configCommand()}
 if [ -f "$config" ]; then
   head -c ${maxBytes + 1} "$config"
 fi
@@ -284,14 +342,18 @@ function openTransfer(kind, content = "") {
   readConfig.hidden = !importing;
   copyConfig.hidden = importing;
   downloadConfig.hidden = importing || !supportsDownload;
-  showTransferStatus(importing ? "载入后可预览，点击保存才会应用。" : "");
+  showTransferStatus(importing
+    ? "载入后，点击设置首页的保存以应用。"
+    : clarityLoaded || importedClarity ? "" : "通透度读取失败，此次导出仅包含应用范围。");
   transfer.showModal();
 }
 
 importButton.addEventListener("click", () => openTransfer("import"));
 exportButton.addEventListener("click", () => {
   const draft = readDraft();
-  if (draft) openTransfer("export", draft.content);
+  if (!draft) return;
+  const clarity = clarityLoaded || importedClarity ? `clarity=${materialClarity(glassClarity.valueAsNumber)}\n` : "";
+  openTransfer("export", draft.content + clarity);
 });
 byId("close-transfer").addEventListener("click", () => transfer.close());
 chooseFile.addEventListener("click", () => transferFile.click());
@@ -299,8 +361,8 @@ chooseFile.addEventListener("click", () => transferFile.click());
 transferFile.addEventListener("change", async () => {
   const file = transferFile.files[0];
   if (!file) return;
-  if (file.size > maxBytes) {
-    showTransferStatus("配置不得超过 16 KiB。", true);
+  if (file.size > maxBackupBytes) {
+    showTransferStatus("备份文件过大。", true);
     return;
   }
   try {
@@ -323,14 +385,14 @@ readConfig.addEventListener("click", () => {
     showTransferStatus("配置为空。", true);
     return;
   }
-  if (new TextEncoder().encode(content).length > maxBytes) {
-    showTransferStatus("配置不得超过 16 KiB。", true);
+  if (new TextEncoder().encode(content).length > maxBackupBytes) {
+    showTransferStatus("备份文件过大。", true);
     return;
   }
 
   let config;
   try {
-    config = parseConfig(content);
+    config = parseConfig(content, true);
   } catch {
     showTransferStatus("配置格式无效。", true);
     return;
@@ -340,12 +402,24 @@ readConfig.addEventListener("click", () => {
     return;
   }
   applyState(config);
+  importedClarity = config.clarity !== undefined;
+  if (importedClarity) {
+    clarityRevision++;
+    glassClarity.value = config.clarity;
+    showGlassStatus("");
+    updateGlassPreview();
+  }
   busy = false;
   editors.exclude.removeAttribute("aria-invalid");
   editors.include.removeAttribute("aria-invalid");
   transfer.close();
   updateControls();
-  showStatus(save.disabled ? "导入内容与当前设置一致。" : "已载入编辑区，点击保存以应用设置。");
+  if (save.disabled && pendingImportedClarity() === null) {
+    showStatus("导入内容与当前设置一致。");
+  } else {
+    const loaded = importedClarity ? `应用范围和通透度 ${config.clarity}%` : "应用范围";
+    showStatus(`已载入${loaded}，点击保存以应用。`);
+  }
 });
 
 copyConfig.addEventListener("click", async () => {
@@ -379,4 +453,242 @@ window.createAppPicker(
     rules: ruleNames.filter(rule => rules[rule].checked),
   }),
 );
+
+const settingsHome = byId("settings-home");
+const glassPage = byId("glass-page");
+const openGlassPage = byId("open-glass-page");
+const glassClarity = byId("glass-clarity");
+const glassScroller = byId("glass-preview-scroller");
+const firstGlassDetail = byId("glass-preview-first-detail");
+const glassPrimaryBlur = byId("glass-primary-blur");
+const glassFillBlend = byId("glass-fill-blend");
+const glassBlendWeights = byId("glass-blend-weights");
+const glassFillWeight = byId("glass-fill-weight");
+const glassLightTone = byId("glass-light-tone");
+const glassDarkGain = byId("glass-dark-gain");
+const glassDarkOffset = byId("glass-dark-offset");
+const glassDarkTone = byId("glass-dark-tone");
+const glassEdgeTone = byId("glass-edge-tone");
+const glassSummary = byId("glass-clarity-summary");
+const glassSave = byId("glass-save");
+const glassStatus = byId("glass-status");
+const glassRoute = "#glass";
+const glassDarkScheme = matchMedia("(prefers-color-scheme: dark)");
+let savedClarity = defaultClarity;
+let clarityLoaded = false;
+let clarityBusy = false;
+let clarityRevision = 0;
+let previewClarity;
+let previewPositioned = false;
+let homeScroll = 0;
+
+function materialClarity(value) {
+  return Math.round(value / 5) * 5;
+}
+
+function showGlassStatus(message, isError = false) {
+  glassStatus.textContent = message;
+  glassStatus.dataset.error = String(isError);
+}
+
+function glassColorMatrix(saturation, luminanceScale, bias) {
+  const luma = [0.2126, 0.7152, 0.0722];
+  const rows = luma.map((_, row) => [
+    ...luma.map((weight, column) =>
+      weight * (luminanceScale - saturation) + (row === column ? saturation : 0)),
+    0, bias,
+  ]);
+  return [...rows, [0, 0, 0, 1, 0]].flat().join(" ");
+}
+
+function updateGlassFilters(value) {
+  const regular = Math.min(value, 50) / 50;
+  const tinted = Math.max(value - 50, 0) / 50;
+  const blur = 0.75 + 4.25 * regular;
+  const lightCoat = 0.2 * regular + 0.22 * tinted;
+  const darkCoat = 0.24 * tinted;
+  const lightLumaRange = 0.955 - 0.325 * regular;
+
+  // Screen-aligned fill uses Glasmio's darken/lighten pass followed by a normal blend.
+  const soften = 0.5 * regular;
+  const minMax = 0.9 * regular;
+  // Native Regular adds frost through the fill at this size. The tinted end also frosts the primary sample.
+  glassPrimaryBlur.setAttribute("stdDeviation", 0.75 * (1 - regular) + 5 * tinted);
+  glassBlendWeights.setAttribute("k2", (1 - minMax) * (1 - soften));
+  glassBlendWeights.setAttribute("k3", minMax * (1 - soften));
+  glassFillWeight.setAttribute("k3", soften);
+
+  // Glasmio's small Navigation Glass face, from Clear to Regular.
+  glassLightTone.setAttribute("values", glassColorMatrix(
+    (1.06 + 0.14 * regular) * (1 - lightCoat),
+    lightLumaRange * (1 - lightCoat),
+    (0.125 + 0.275 * regular) * (1 - lightCoat) + lightCoat,
+  ));
+
+  // The dark face is RGB * gain(Y) + offset(Y), with Glasmio's highlight roll-off.
+  // Encode both curves in [0, 1] so intermediate SVG primitives retain negative offsets.
+  const gains = [];
+  const offsets = [];
+  for (let step = 0; step <= 16; step++) {
+    const luma = step / 16;
+    const compression = 0.4 * regular * luma;
+    const gain = 1 - compression;
+    const chroma = (1.06 + 0.24 * regular) * (1 + 0.3 * compression);
+    gains.push((gain * chroma / 1.3).toFixed(6));
+    offsets.push((0.375 + gain * (0.955 + 0.045 * regular - chroma) * luma).toFixed(6));
+  }
+  glassDarkGain.setAttribute("tableValues", gains.join(" "));
+  glassDarkOffset.setAttribute("tableValues", offsets.join(" "));
+  glassDarkTone.setAttribute("k2", 1.3 * (1 - darkCoat));
+  glassDarkTone.setAttribute("k3", 1 - darkCoat);
+  glassDarkTone.setAttribute("k4", -0.25 * (1 - darkCoat));
+
+  // Navigation Glass's vibrant highlight matrices interpolate between the same endpoints.
+  glassEdgeTone.setAttribute("values", glassColorMatrix(
+    1.3333 - 0.1568 * regular, 1.2666 - 0.3548 * regular, 0.2 - 0.0529 * regular,
+  ));
+  glassPage.style.setProperty("--glass-preview-blur", `${blur}px`);
+  glassPage.style.setProperty("--glass-preview-fill", lightCoat);
+  glassPage.style.setProperty("--glass-preview-dark-fill", darkCoat);
+  glassPage.style.setProperty("--glass-preview-inner-shadow", 0.06 * regular);
+  glassPage.style.setProperty("--glass-preview-outer-shadow", 0.04 * regular);
+}
+
+function updateGlassPreview() {
+  const value = glassClarity.valueAsNumber;
+  if (previewClarity !== value) {
+    previewClarity = value;
+    glassPage.style.setProperty("--clarity", `${value}%`);
+    updateGlassFilters(value);
+    glassClarity.setAttribute("aria-valuetext",
+      value === 0 ? "最通透" : value === 100 ? "最浓色" : `${value}% 增色`);
+  }
+  glassSave.disabled = !clarityLoaded || clarityBusy || materialClarity(value) === savedClarity;
+}
+
+async function loadClarity() {
+  if (clarityLoaded || clarityBusy) return;
+  clarityBusy = true;
+  updateGlassPreview();
+  updateSaveControls();
+  const initialRevision = clarityRevision;
+  try {
+    const raw = await exec(`${configCommand(clarityPath)}
+if [ -f "$config" ]; then
+  printf 'value:'
+  head -c 17 "$config"
+fi
+`);
+    const text = raw.slice("value:".length);
+    const valid = raw.startsWith("value:") && text.length <= 16 &&
+      /^[ \t\r\n]*\d+[ \t\r\n]*$/.test(text) && Number(text) <= 100;
+    savedClarity = raw === "" ? defaultClarity : valid ? materialClarity(Number(text)) : null;
+    if (clarityRevision === initialRevision) glassClarity.value = savedClarity ?? defaultClarity;
+    glassSummary.textContent = savedClarity === null ? "" : `${savedClarity}%`;
+    clarityLoaded = true;
+    showGlassStatus(savedClarity === null ? "已显示默认预览，保存后可修复材质设置。" : "",
+      savedClarity === null);
+  } catch (error) {
+    console.error(error);
+    showGlassStatus("无法读取材质设置，请通过支持 WebUI 的模块管理器打开。", true);
+  } finally {
+    clarityBusy = false;
+    updateGlassPreview();
+    updateSaveControls();
+  }
+}
+
+function showGlassRoute() {
+  const open = location.hash === glassRoute;
+  if (open === !glassPage.hidden) return;
+  if (open) homeScroll = window.scrollY;
+  settingsHome.hidden = open;
+  glassPage.hidden = !open;
+  window.scrollTo(0, open ? 0 : homeScroll);
+  if (open) {
+    byId("glass-page-title").focus({ preventScroll: true });
+    if (!previewPositioned) {
+      previewPositioned = true;
+      // Start with the floating controls over the first article photo.
+      const scroller = glassScroller.getBoundingClientRect();
+      const detail = firstGlassDetail.getBoundingClientRect();
+      const controls = glassPage.querySelector(".glass-preview-controls").getBoundingClientRect();
+      glassScroller.scrollTop += detail.top - controls.top + Math.min(70, scroller.height * 0.2);
+    }
+    loadClarity();
+  } else {
+    openGlassPage.focus({ preventScroll: true });
+  }
+}
+
+openGlassPage.addEventListener("click", () => {
+  history.pushState({ glassPage: true }, "", glassRoute);
+  showGlassRoute();
+});
+byId("back-to-settings").addEventListener("click", () => {
+  if (history.state?.glassPage) {
+    history.back();
+    return;
+  }
+  history.replaceState(null, "", location.pathname + location.search);
+  showGlassRoute();
+});
+window.addEventListener("hashchange", showGlassRoute);
+window.addEventListener("popstate", showGlassRoute);
+
+glassClarity.addEventListener("input", () => {
+  clarityRevision++;
+  if (!clarityBusy && clarityLoaded) showGlassStatus("");
+  updateGlassPreview();
+  if (importedClarity) updateSaveControls();
+});
+
+async function writeClarity(value, savedRevision) {
+  await exec(`${configWriteCommand(clarityPath)}
+umask 077
+temp=$(mktemp "$config.XXXXXX")
+trap 'rm -f "$temp"' EXIT
+printf '%s\\n' '${value}' > "$temp"
+mv -fT "$temp" "$config"
+`);
+  savedClarity = value;
+  clarityLoaded = true;
+  if (clarityRevision === savedRevision) {
+    glassClarity.value = value;
+    importedClarity = false;
+  }
+  glassSummary.textContent = `${value}%`;
+  showGlassStatus(`已保存 ${value}%。重启相关应用或设备后生效。`);
+}
+
+glassSave.addEventListener("click", async () => {
+  const draft = glassClarity.valueAsNumber;
+  if (glassSave.disabled || !Number.isInteger(draft) || draft < 0 || draft > 100) return;
+  const value = materialClarity(draft);
+  const savedRevision = clarityRevision;
+  clarityBusy = true;
+  updateGlassPreview();
+  updateSaveControls();
+  showGlassStatus("正在保存…");
+  try {
+    await writeClarity(value, savedRevision);
+  } catch (error) {
+    console.error(error);
+    showGlassStatus(error.exitCode === pendingUpdateStatus ? pendingUpdateMessage : "保存失败，请重试。", true);
+  } finally {
+    clarityBusy = false;
+    updateGlassPreview();
+    updateSaveControls();
+  }
+});
+
+function updateGlassFillAppearance() {
+  glassFillBlend.setAttribute("mode", glassDarkScheme.matches ? "darken" : "lighten");
+}
+
+glassDarkScheme.addEventListener("change", updateGlassFillAppearance);
+updateGlassFillAppearance();
+updateGlassPreview();
+showGlassRoute();
+loadClarity();
 load();
