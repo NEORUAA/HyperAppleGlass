@@ -1,7 +1,7 @@
 id=hyperappleglass
 name=Hyper Apple Glass
-version=v0.1.9
-versionCode=10
+version=v0.1.10
+versionCode=11
 author=Neoruaa
 description=Glasmio glass material for HyperOS MiGlass surfaces
 updateJson=https://raw.githubusercontent.com/NEORUAA/HyperAppleGlass/main/update.json
