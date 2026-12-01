@@ -732,7 +732,21 @@ function updateGlassFillAppearance() {
   glassFillBlend.setAttribute("mode", glassDarkScheme.matches ? "darken" : "lighten");
 }
 
+function enableEdgeToEdge() {
+  const bridge = window.ksu;
+  try {
+    if (typeof bridge?.enableEdgeToEdge === "function") {
+      bridge.enableEdgeToEdge(true);
+    } else if (typeof bridge?.enableInsets === "function") {
+      bridge.enableInsets(true);
+    }
+  } catch (error) {
+    console.warn("Failed to enable edge-to-edge mode:", error);
+  }
+}
+
 glassDarkScheme.addEventListener("change", updateGlassFillAppearance);
+enableEdgeToEdge();
 updateGlassFillAppearance();
 updateGlassPreview();
 showGlassRoute();
