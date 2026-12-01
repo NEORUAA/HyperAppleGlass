@@ -473,8 +473,7 @@ struct OutlineShape {
     const void* clipPath = nullptr;
 };
 
-OutlineShape readOutline(const void* node) {
-    OutlineShape result;
+bool readOutline(const void* node, OutlineShape& result) {
     const auto* outline = static_cast<const std::byte*>(node) + kNodeOutline;
     const auto mode = read<int>(outline, kOutlineMode);
     if (mode == 3) {
@@ -496,14 +495,20 @@ OutlineShape readOutline(const void* node) {
             if (rounded.hasValue) {
                 result.bounds = rounded.bounds;
                 for (std::size_t corner = 0; corner < result.radii.size(); ++corner) {
-                    result.radii[corner] = std::min(rounded.radii[corner][0], rounded.radii[corner][1]);
+                    const auto [rx, ry] = rounded.radii[corner];
+                    // The analytic material takes one circular radius per corner.
+                    // The OEM draw retains both axes of an elliptical outline.
+                    if (rx != ry) {
+                        return false;
+                    }
+                    result.radii[corner] = rx;
                 }
             } else {
                 result.clipPath = static_cast<const std::byte*>(outline) + kOutlinePath;
             }
         }
     }
-    return result;
+    return true;
 }
 
 bool validRect(const DemoRect& rect) {
@@ -632,7 +637,10 @@ bool drawGlass(void* self, void* canvas, std::uint8_t alpha) {
     if (!validRect(internal) || !validRect(source) || !std::isfinite(scale) || scale <= 0.0f) {
         return false;
     }
-    const auto outline = readOutline(node);
+    OutlineShape outline;
+    if (!readOutline(node, outline)) {
+        return false;
+    }
     auto drawn = (read<std::uint8_t>(state, kUseOutlineClip) & 0x20) != 0
         ? outline.bounds : read<DemoRect>(parameters, kClipBounds);
     if (!validRect(drawn) || drawn.width() * drawn.height() <= 1.0f) {

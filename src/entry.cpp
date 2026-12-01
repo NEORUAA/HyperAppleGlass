@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -248,64 +249,65 @@ struct HyosAppClarity {
 bool sendAll(int fd, const void* data, size_t length);
 HyosAppClarity receiveHyosAppClarity(int fd);
 
+struct UnmapClarityPage {
+    void operator()(const hyperapple::SharedClarityPage* page) const {
+        munmap(const_cast<hyperapple::SharedClarityPage*>(page), hyperapple::kClarityShmSize);
+    }
+};
+
 struct AppSettings {
-    bool permits;
+    bool permits = false;
     float clarity = hyperapple::kDefaultGlassClarity;
-    const hyperapple::SharedClarityPage* sharedClarity = nullptr;
+    std::unique_ptr<const hyperapple::SharedClarityPage, UnmapClarityPage> sharedClarity;
 };
 
 AppSettings zygiskAppSettings(zygisk::Api* api, JNIEnv* env, const zygisk::AppSpecializeArgs& args,
                               std::string_view package) {
-    bool permits = false;
-    float clarity = hyperapple::kDefaultGlassClarity;
-    const hyperapple::SharedClarityPage* sharedClarity = nullptr;
-    bool openedLocalShm = false;
+    AppSettings settings;
 
     const int directory = api->getModuleDir();
     if (directory < 0) {
         const auto match = matchScope({}, package);
-        permits = match == ScopeMatch::SystemPackage
+        settings.permits = match == ScopeMatch::SystemPackage
             ? hasSystemPartition(readJavaString(env, args.se_info))
             : permitsScope(match, package, {});
     } else {
         bool scopeValid = false;
         const auto config = readConfig(directory, kScopeFile, kMaxScopeBytes, &scopeValid);
         const auto match = scopeValid ? matchScope(config, package) : ScopeMatch::Excluded;
-        permits = match == ScopeMatch::Included;
+        settings.permits = match == ScopeMatch::Included;
         if (match == ScopeMatch::SystemPackage) {
             // A trusted partition label also covers additions since the snapshot was made.
-            permits = hasSystemPartition(readJavaString(env, args.se_info)) ||
+            settings.permits = hasSystemPartition(readJavaString(env, args.se_info)) ||
                 containsField(readConfig(directory, kSystemPackagesFile, kMaxSystemPackageBytes), '\n', package);
         }
-        if (permits) {
-            clarity = hyperapple::readClarityConfig(directory);
-            const int shmFd = hyperapple::openClarityShmReadOnly(directory, false);
-            if (shmFd >= 0) {
-                openedLocalShm = true;
-                sharedClarity = hyperapple::mapClarityShmReadOnly(shmFd);
-                close(shmFd);
-            }
-        }
-        close(directory);
     }
 
-    if (permits && !openedLocalShm) {
-        const int fd = api->connectCompanion();
-        if (fd >= 0) {
+    if (settings.permits) {
+        const int shmFd = hyperapple::openClarityShmReadOnly(directory, false);
+        if (shmFd >= 0) {
+            settings.sharedClarity.reset(hyperapple::mapClarityShmReadOnly(shmFd));
+            close(shmFd);
+        } else if (const int fd = api->connectCompanion(); fd >= 0) {
             const auto request = CompanionRequest::Clarity;
             sendAll(fd, &request, sizeof(request));
             const auto reply = receiveHyosAppClarity(fd);
             close(fd);
-            sharedClarity = reply.shared;
+            settings.sharedClarity.reset(reply.shared);
             if (directory < 0) {
-                clarity = reply.value;
+                settings.clarity = reply.value;
             }
         }
+        if (const auto live = hyperapple::readSharedClarity(settings.sharedClarity.get())) {
+            settings.clarity = *live;
+        } else if (directory >= 0) {
+            settings.clarity = hyperapple::readClarityConfig(directory);
+        }
     }
-    if (const auto live = hyperapple::readSharedClarity(sharedClarity)) {
-        clarity = *live;
+    if (directory >= 0) {
+        close(directory);
     }
-    return {permits, clarity, sharedClarity};
+    return settings;
 }
 
 class AppleGlassModule final : public zygisk::ModuleBase {
@@ -322,17 +324,20 @@ public:
             return;
         }
         const auto package = appPackage(env_, *args);
-        const auto settings = zygiskAppSettings(api_, env_, *args, package);
+        auto settings = zygiskAppSettings(api_, env_, *args, package);
         if (!settings.permits) {
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
+        const auto* sharedClarity = settings.sharedClarity.get();
         const auto result = hyperapple::installGlassMaterial(
-            settings.clarity, {}, vm_, package == "com.android.systemui", true, settings.sharedClarity);
+            settings.clarity, {}, vm_, package == "com.android.systemui", true, sharedClarity);
         if (result == hyperapple::InstallResult::Skipped) {
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
+        // Active or retained renderer callbacks borrow this mapping for the lifetime of the process.
+        settings.sharedClarity.release();
         if (hyperapple::windowBackdropDiscoverySupported()) {
             hyperapple::installWindowBackdropDiscovery(api_, env_);
         }
@@ -343,7 +348,7 @@ public:
                 __android_log_print(ANDROID_LOG_DEBUG, kLogTag,
                                     "Installed Zygisk MiGlass material in %s clarity=%.2f shm=%d",
                                     name.c_str(), static_cast<double>(settings.clarity),
-                                    settings.sharedClarity != nullptr);
+                                    sharedClarity != nullptr);
             }
         }
     }

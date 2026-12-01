@@ -226,10 +226,27 @@ class Glasmio:
 
 def generate(glasmio):
     kernels = {name: glasmio.constant(name, path) for name, path in EXPORTS.items()}
+    # At the clear endpoint the min/max contribution still needs the fill pair.
+    material = kernels["NativeAtlasMaterialFunctions"]
+    fill_test = "nativeAtlasRadii.y > 0.0 && nativeAtlasFillWeights.z > 0.0"
+    if material.count(fill_test) != 1:
+        raise ValueError("Cannot locate the material fill test")
+    kernels["NativeAtlasMaterialFunctions"] = material.replace(fill_test,
+        "nativeAtlasRadii.y > 0.0 &&\n        (nativeAtlasFillWeights.x > 0.0 || "
+        "nativeAtlasFillWeights.y > 0.0 || nativeAtlasFillWeights.z > 0.0)")
     kernels["NativeAtlasMaterialFunctionsBody"] = remove_prefix(
         kernels["NativeAtlasMaterialFunctions"],
         kernels["NativeGlassRefractionFunctions"],
         "NativeAtlasMaterialFunctions",
+    )
+    # The HWUI face and highlight preserve opaque alpha. Only a translucent
+    # sample or partial silhouette coverage needs the unrefracted backdrop.
+    completion = kernels["NativeGlassCompletionAfterTintMaskWithoutShadow"]
+    original_test = "coverage != 1.0 || filtered.a != 1.0 || highlightMask > 0.0 || key > .000001"
+    if completion.count(original_test) != 1:
+        raise ValueError("Cannot locate the completion backdrop sample")
+    kernels["NativeGlassCompletionAfterTintMaskWithoutShadow"] = completion.replace(
+        original_test, "coverage != 1.0 || filtered.a != 1.0",
     )
     prefix = "".join(kernels[name] for name in (
         "NativeGlassEdgeFunctions", "NativeCasdfHighlightMaskFunctions", "NativeVibrantColorMatrixFunctions",

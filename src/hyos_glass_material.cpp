@@ -632,6 +632,7 @@ struct CacheRepair {
     std::uint64_t requestedAt = 0;
     std::uint64_t attemptedFrame = 0;
     QueryStage stage = QueryStage::Acquire;
+    bool singleLevel = false;
     unsigned attempts = 0;
     std::chrono::steady_clock::time_point retryAt;
 
@@ -658,25 +659,33 @@ CacheRepair* findRepair(const void* context, const HyosSharedRef& base,
 
 void clearRepair(CacheRepair& repair) {
     if (repair.context) {
+        if (!repair.singleLevel) {
+            --pendingRepairs;
+            consecutiveRefreshes = 0;
+        }
         repair = {};
-        --pendingRepairs;
-        consecutiveRefreshes = 0;
     }
 }
 
 void markMissingCapture(const void* context, const HyosSharedRef& base,
-                        const CaptureBounds& bounds, std::uint64_t lease) {
-    if (findRepair(context, base, bounds, lease)) {
+                        const CaptureBounds& bounds, std::uint64_t lease, bool singleLevel = false) {
+    if (auto* existing = findRepair(context, base, bounds, lease)) {
+        if (singleLevel && !existing->singleLevel) {
+            existing->singleLevel = true;
+            --pendingRepairs;
+        }
         return;
     }
     auto& entry = *std::ranges::min_element(repairs, {}, &CacheRepair::requestedAt);
-    pendingRepairs += entry.context == nullptr;
+    pendingRepairs -= entry.context && !entry.singleLevel;
     entry = {};
     entry.context = context;
     entry.base = base;
     entry.bounds = bounds;
     entry.baseLease = lease;
     entry.requestedAt = ++repairSequence;
+    entry.singleLevel = singleLevel;
+    pendingRepairs += !singleLevel;
 }
 
 CacheRepair* requestFreshBackdrop(const void* context, const HyosSharedRef& base,
@@ -685,7 +694,7 @@ CacheRepair* requestFreshBackdrop(const void* context, const HyosSharedRef& base
     std::uint64_t baseLease = 0;
     CacheRepair* repair = nullptr;
     for (auto& candidate : repairs) {
-        if (!candidate.matchesBackdrop(context, base, bounds)) {
+        if (candidate.singleLevel || !candidate.matchesBackdrop(context, base, bounds)) {
             continue;
         }
         // The cache can recycle the same texture and leave several repair records.
@@ -837,7 +846,7 @@ template<bool Legacy>
 const void* onGlassPipeline(const void* context, std::uint64_t options, std::uint32_t extra) {
     const auto original = nativeFunction<GetPipeline>(Legacy ? originalLegacyPipeline : originalModernPipeline);
     const auto* stock = original(context, options, extra);
-    if (!currentGlass || !stock) {
+    if (!currentGlass || !currentGlass->capture || !stock) {
         return stock;
     }
     thread_local PipelineCache cache;
@@ -846,7 +855,7 @@ const void* onGlassPipeline(const void* context, std::uint64_t options, std::uin
         Legacy ? "hag_glass_legacy" : "hag_glass_modern",
         Legacy ? std::span<const std::uint32_t>(kHyosLegacyGlassFragment)
                : std::span<const std::uint32_t>(kHyosModernGlassFragment));
-    if (replacement && currentGlass->capture) {
+    if (replacement) {
         if constexpr (!Legacy) {
             if (!readModernTint(*currentGlass)) {
                 return stock;
@@ -928,13 +937,14 @@ bool onAcquireGlass(void* canvas, const void* filter, const void* bounds, std::u
     if (capture.generated && acquired) {
         const auto base = read<HyosSharedRef>(result, 0x28);
         const auto baseLease = textureLease(capture.cache, base.object);
-        const bool ready = capture.lease && baseLease && base.object && base.control &&
-            capture.bounds == read<CaptureBounds>(result, 0x38) &&
-            renewAtlas(capture, kAtlasLeaseFrames);
+        const bool correlated = baseLease && base.object && base.control &&
+            capture.bounds == read<CaptureBounds>(result, 0x38);
+        const bool ready = capture.lease && correlated && renewAtlas(capture, kAtlasLeaseFrames);
+        const bool singleLevel = correlated && capture.atlas.layout.levelCount == 1;
         Capture* reuse = nullptr;
         for (auto& entry : captures) {
             if (entry.context == capture.context && sameReference(entry.base, base)) {
-                if (entry.baseLease != baseLease || (ready && entry.bounds == capture.bounds)) {
+                if (entry.baseLease != baseLease || ((ready || singleLevel) && entry.bounds == capture.bounds)) {
                     retireAtlas(entry, capture.cache);
                     reuse = &entry;
                 }
@@ -954,9 +964,22 @@ bool onAcquireGlass(void* canvas, const void* filter, const void* bounds, std::u
             entry.density = capture.density;
             entry.lastUsed = ++captureSequence;
             stored = true;
+        }
+        if (singleLevel) {
+            // A single-level capture already uses the stock texture. Reacquiring
+            // this same base generation cannot produce a separate mip atlas.
+            markMissingCapture(capture.context, base, capture.bounds, baseLease, true);
+        } else if (correlated && repairSequence) {
+            auto* record = findRepair(capture.context, base, capture.bounds, baseLease);
+            if (record && (ready || record->singleLevel)) {
+                clearRepair(*record);
+            }
+        }
+        if (ready || singleLevel) {
             auto* attempt = capture.repairAttempt;
             if (attempt && attempt->requestedAt == capture.repairSequence &&
-                attempt->context == capture.context && attempt->bounds == capture.bounds) {
+                attempt->context == capture.context && attempt->bounds == capture.bounds &&
+                !attempt->singleLevel) {
                 clearRepair(*attempt);
             }
         }

@@ -250,15 +250,32 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
                       bool managed) {
     const float scale = inputs.captureScale;
     const float pointScale = scale * inputs.density;
-    const int requestedLod = static_cast<int>(std::ceil(demoMaterialMaximumLod(pointScale)));
+    const int requestedLod = static_cast<int>(std::ceil(demoMaterialLod(8.0f * pointScale)));
+    // Medium's optical blur ranges from the face frost through 0.5 at the
+    // rim to 1.0 outside. The fill ray uses the larger 8-point radius.
+    // Keep both trilinear neighbours near a CPU/GPU rounding boundary.
+    const float minimumBlur = inputs.material == DemoMaterial::RegularMedium
+        ? std::min(kRegularMediumFaceFrost, 0.5f) : 0.0f;
+    const int firstSampledMip = std::max(1, static_cast<int>(std::floor(
+        demoMaterialLod(5.0f * pointScale * minimumBlur) - 0.01f)));
     const float support = 4.5f * (std::exp2(static_cast<float>(requestedLod)) - 1.0f);
     const float padding = support + demoMaterialOuterAmountDp(demoMaterialExtentDp(inputs)) * pointScale;
     const PixelSize baseSize{
         static_cast<int>(std::ceil(inputs.width * scale + padding * 2.0f)),
         static_cast<int>(std::ceil(inputs.height * scale + padding * 2.0f)),
     };
-    auto base = makeSurface(backdrop.context, outputInfo, baseSize);
-    if (!base) {
+    const bool hasMips = requestedLod > 0 && (baseSize.width > 1 || baseSize.height > 1);
+    const bool row = baseSize.width >= baseSize.height;
+    const PixelSize atlasSize{
+        baseSize.width + (hasMips && !row ? std::max(baseSize.width >> firstSampledMip, 1) : 0),
+        baseSize.height + (hasMips && row ? std::max(baseSize.height >> firstSampledMip, 1) : 0),
+    };
+    const void* downsample = hasMips ? getEffect(Effect::Downsample, managed) : nullptr;
+    if (hasMips && !downsample) {
+        return {};
+    }
+    auto atlas = makeSurface(backdrop.context, outputInfo, atlasSize);
+    if (!atlas) {
         return {};
     }
     const float sx = inputs.width * scale / backdrop.source.width();
@@ -271,33 +288,19 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
     Paint producer;
     producer.setBlendMode(kSrc);
     producer.setShader(std::move(source));
-    producer.draw(getCanvas(base), baseSize.bounds());
-    auto level = snapshot(base);
-    if (!level) {
-        return {};
-    }
-
+    void* atlasCanvas = getCanvas(atlas);
+    producer.draw(atlasCanvas, baseSize.bounds());
     inputs.captureOrigin = {padding, padding};
     inputs.atlasBaseSize = baseSize.floats();
-    if (requestedLod == 0 || (baseSize.width == 1 && baseSize.height == 1)) {
+    auto level = snapshot(atlas);
+    if (!level || !hasMips) {
         return level;
     }
 
-    // Use Glasmio's analytically addressed, independently clamped mip strip.
-    const bool row = baseSize.width >= baseSize.height;
     inputs.atlasMipRow = row ? 1.0f : 0.0f;
-    const PixelSize atlasSize{baseSize.width + (row ? 0 : std::max(baseSize.width / 2, 1)),
-                             baseSize.height + (row ? std::max(baseSize.height / 2, 1) : 0)};
-    auto atlas = makeSurface(backdrop.context, outputInfo, atlasSize);
-    if (!atlas) {
-        return {};
-    }
-    void* atlasCanvas = getCanvas(atlas);
     Paint copier;
     copier.setBlendMode(kSrc);
-    copyImage(atlasCanvas, level, baseSize.bounds(), baseSize.bounds(), copier);
 
-    const void* downsample = getEffect(Effect::Downsample, managed);
     auto previous = baseSize;
     for (int index = 1; index <= requestedLod && (previous.width > 1 || previous.height > 1); ++index) {
         const PixelSize output{std::max(previous.width / 2, 1), std::max(previous.height / 2, 1)};
@@ -306,7 +309,10 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
         const auto [width, height] = output.floats();
         const DemoRect packedRect{left, top, left + width, top + height};
         const bool lastLevel = index == requestedLod || (output.width == 1 && output.height == 1);
-        const auto localToAtlas = lastLevel ? affine(1.0f, 1.0f, left, top) : Matrix{};
+        // The first reduction samples mip zero from the atlas itself. Record it
+        // on a separate target before drawing any part of the mip strip.
+        const bool writeToAtlas = lastLevel && index != 1;
+        const auto localToAtlas = writeToAtlas ? affine(1.0f, 1.0f, left, top) : Matrix{};
         const auto inputSize = previous.floats();
         const MipUniforms uniforms{
             inputSize, inputSize, 0.0f, std::to_array(glasmio::kCompute13TapWeights),
@@ -316,14 +322,14 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
         auto child = imageShader(level.object);
         const void* childObjects[]{child.object};
         auto shader = child ? runtimeShader(downsample, std::as_bytes(std::span(&uniforms, 1)), childObjects,
-                                           lastLevel ? &localToAtlas : nullptr)
+                                           writeToAtlas ? &localToAtlas : nullptr)
                             : DemoShaderRef{};
         if (!shader) {
             return {};
         }
         producer.setShader(std::move(shader));
         inputs.atlasLastLevel = static_cast<float>(index);
-        if (lastLevel) {
+        if (writeToAtlas) {
             // No later level reads this result. Write it at the same texel
             // coordinates directly, saving an intermediate surface and copy.
             producer.draw(atlasCanvas, packedRect);
@@ -334,11 +340,19 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
             return {};
         }
         producer.draw(getCanvas(stage), output.bounds());
+        if (index == 1) {
+            // Drop both shader references before modifying the atlas so the
+            // mip-zero snapshot does not force SkSurface to copy its backing.
+            child = {};
+            producer.setShader({});
+        }
         level = snapshot(stage);
         if (!level) {
             return {};
         }
-        copyImage(atlasCanvas, level, output.bounds(), packedRect, copier);
+        if (index >= firstSampledMip || lastLevel) {
+            copyImage(atlasCanvas, level, output.bounds(), packedRect, copier);
+        }
         previous = output;
     }
     return snapshot(atlas);
@@ -496,6 +510,12 @@ bool renderDemoGlass(void* canvas, const DemoBackdrop& backdrop, const DemoRect&
     const bool managed = inputs.displayHeadroom > 1.0f ||
         (outputInfo.colorSpace && !reinterpret_cast<bool (*)(const void*)>(demoHwui.colorSpaceIsSrgb)(
             outputInfo.colorSpace));
+    const bool useHostColor = shape.color.isActive();
+    const void* complete = getEffect(Effect::Complete, managed, shape.normal != nullptr,
+                                     shape.pressMask != nullptr, useHostColor);
+    if (!complete) {
+        return false;
+    }
     inputs.captureScale = demoMaterialCaptureScale(inputs.material);
     DemoShaderRef temporaryAtlas;
     const auto& child = backdropAtlasShader(backdrop, outputInfo, inputs, managed, temporaryAtlas);
@@ -528,7 +548,6 @@ bool renderDemoGlass(void* canvas, const DemoBackdrop& backdrop, const DemoRect&
         children[childCount++] = press.object;
         uniforms.shapeParameters[parameterCount++] = shape.pressStrength;
     }
-    const bool useHostColor = shape.color.isActive();
     if (useHostColor) {
         std::memcpy(uniforms.shapeParameters.data() + parameterCount, &shape.color, sizeof(shape.color));
         parameterCount += sizeof(shape.color) / sizeof(float);
@@ -536,8 +555,7 @@ bool renderDemoGlass(void* canvas, const DemoBackdrop& backdrop, const DemoRect&
     const auto uniformData = std::as_bytes(std::span(&uniforms, 1)).first(
         sizeof(uniforms.material) + parameterCount * sizeof(float));
     const auto matrix = affine(1.0f, 1.0f, destination.left, destination.top);
-    auto shader = runtimeShader(getEffect(Effect::Complete, managed, bool(normal), bool(press), useHostColor),
-        uniformData, std::span(children).first(childCount), &matrix);
+    auto shader = runtimeShader(complete, uniformData, std::span(children).first(childCount), &matrix);
     if (!shader) {
         return false;
     }

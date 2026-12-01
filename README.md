@@ -2,7 +2,7 @@
 
 HyperOS 原生 MiGlass 液态玻璃材质模块（Zygisk / Zygisk Next）。
 
-本模块将 [Glasmio](https://github.com/NEORUAA/Glasmio) Demo Materials 页的玻璃材质移植到 HyperOS，覆盖 HWUI 和受支持的 HyOS 原生应用。可独立使用，也可与 [Hyper Round Corners](https://github.com/NEORUAA/HyperRoundCorners) 同时启用。Hyper Apple Glass 负责玻璃底材，Hyper Round Corners 负责轮廓、裁剪和独立 Bloom。
+本模块将 [Glasmio](https://github.com/NEORUAA/Glasmio) Demo Materials 页的玻璃材质移植到 HyperOS，覆盖 HWUI 和受支持的 HyOS 原生应用。可独立使用，也可与 [Hyper Round Corners](https://github.com/NEORUAA/HyperRoundCorners) 同时启用。Hyper Apple Glass 提供玻璃底材。在 HWUI 界面中，Hyper Round Corners 可同时接管轮廓、裁剪和独立 Bloom。HyOS 的 Impeller 界面保留宿主轮廓。
 
 ## 核心作用
 

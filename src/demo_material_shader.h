@@ -18,6 +18,7 @@ namespace hyperapple {
 enum class DemoMaterial { GlassButton, RegularMedium };
 
 inline constexpr float kRegularMediumReferenceExtentDp = 148.0f;
+inline constexpr float kRegularMediumFaceFrost = 0.8f * (kRegularMediumReferenceExtentDp - 64.0f) / 96.0f;
 
 struct DemoMaterialInputs {
     float width = 0.0f;
@@ -98,8 +99,8 @@ inline float demoMaterialOuterAmountDp(float extentDp) {
     return std::max(16.0f, extentDp * 0.25f);
 }
 
-inline float demoMaterialMaximumLod(float pointScale) {
-    const float packed = 8.0f * pointScale * 1.6f;
+inline float demoMaterialLod(float radius) {
+    const float packed = radius * 1.6f;
     return std::max(std::log2(packed < 2.0f ? 1.0f + packed * 0.5f : packed), 0.0f);
 }
 
@@ -120,8 +121,7 @@ inline DemoMaterialUniforms makeDemoMaterialUniforms(const DemoMaterialInputs& i
     const float extentDp = demoMaterialExtentDp(input);
     // Use the demo card's center frost across the face of all Medium controls.
     // The shader still applies its silhouette transition and refraction.
-    constexpr float mediumFrost = 0.8f * (kRegularMediumReferenceExtentDp - 64.0f) / 96.0f;
-    const float faceFrost = input.material == DemoMaterial::RegularMedium ? mediumFrost : 0.0f;
+    const float faceFrost = input.material == DemoMaterial::RegularMedium ? kRegularMediumFaceFrost : 0.0f;
     const float innerHeight = std::min(extentDp * 0.25f, 20.0f);
     const float innerAmount = std::min(extentDp * 0.5f, 60.0f);
     const float outerHeight = std::max(16.0f, extentDp * 0.2f);
@@ -259,7 +259,8 @@ float3 miGlassDarker(float3 color) {
     float luma = miGlassLuma(color);
     float start = miGlassLuminance.z;
     float end = miGlassLuminance.w;
-    float weight = end == start ? step(start, luma) : smoothstep(start, end, luma);
+    float weight = end > start ? smoothstep(start, end, luma)
+                 : end < start ? 1.0 - smoothstep(end, start, luma) : step(start, luma);
     return mix(color, float3(.07874, .02848, .09278), miGlassTintFilter.y * weight);
 }
 float4 applyMiGlassColor(float4 face) {

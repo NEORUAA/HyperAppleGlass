@@ -221,8 +221,12 @@ vec4 encodeRelative(vec4 color, vec4 backdrop) {
 
 vec3 darkenGlassColor(vec3 color) {
     if (glass.uDarker == 0.0) return color;
-    float darkness = glass.uDarker * smoothstep(glass.uDarkerRange.x, glass.uDarkerRange.y,
-                                               dot(color, kLuminance));
+    float luma = dot(color, kLuminance);
+    float start = glass.uDarkerRange.x;
+    float end = glass.uDarkerRange.y;
+    float weight = end > start ? smoothstep(start, end, luma)
+                 : end < start ? 1.0 - smoothstep(end, start, luma) : step(start, luma);
+    float darkness = glass.uDarker * weight;
     return mix(color, vec3(.07874, .02848, .09278), darkness);
 }
 

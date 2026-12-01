@@ -950,7 +950,7 @@ inline constexpr char kNativeGlassCompletionAfterTintMaskWithoutShadow[] = R"GLA
             nativeTopHighlight.y, .75) * nativeTopHighlight.x : 0.0;
     float4 originalRaw = float4(0.0);
     float3 original = float3(0.0);
-    if (coverage != 1.0 || filtered.a != 1.0 || highlightMask > 0.0 || key > .000001) {
+    if (coverage != 1.0 || filtered.a != 1.0) {
         originalRaw = )GLASMIO_SKSL";
 
 inline constexpr char kNativeGlassCompletionOriginalSuffixWithoutShadow[] = R"GLASMIO_SKSL(;
