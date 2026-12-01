@@ -1272,7 +1272,7 @@ int findAppRuntime(dl_phdr_info* image, std::size_t, void* result) {
 
 } // namespace
 
-void installHyosGlassMaterial(std::uint32_t clarity, GlassHookBackend backend, HyosPltHook pltHook) {
+void installHyosGlassMaterial(float clarity, GlassHookBackend backend, HyosPltHook pltHook) {
     tintAdjustment = glassTintAdjustment(clarity);
     if (pltHook) {
         void* runtime = nullptr;

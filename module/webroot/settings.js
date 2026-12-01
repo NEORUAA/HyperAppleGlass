@@ -96,10 +96,12 @@ function parseConfig(content, allowClarity = false) {
       config[key].push(value);
     } else if (allowClarity && key === "clarity") {
       const clarity = Number(value);
-      if (config.clarity !== undefined || !/^(?:100|[1-9]?\d)$/.test(value) || materialClarity(clarity) !== clarity) {
+      if (config.clarity !== undefined || value.length > 16 ||
+          !/^(?:100(?:\.0+)?|(?:\d|[1-9]\d)(?:\.\d+)?)$/.test(value) ||
+          !Number.isFinite(clarity) || clarity > 100) {
         throw new Error("Invalid material setting");
       }
-      config.clarity = clarity;
+      config.clarity = materialClarity(clarity);
     } else {
       throw new Error("Invalid scope configuration");
     }
@@ -482,8 +484,14 @@ let previewClarity;
 let previewPositioned = false;
 let homeScroll = 0;
 
+const clarityDetentThreshold = 2;
+
 function materialClarity(value) {
-  return Math.round(value / 5) * 5;
+  return Math.round(Math.min(100, Math.max(0, value)) * 100) / 100;
+}
+
+function snapClarityDetent(value) {
+  return Math.abs(value - defaultClarity) < clarityDetentThreshold ? defaultClarity : value;
 }
 
 function showGlassStatus(message, isError = false) {
@@ -556,7 +564,7 @@ function updateGlassPreview() {
     glassPage.style.setProperty("--clarity", `${value}%`);
     updateGlassFilters(value);
     glassClarity.setAttribute("aria-valuetext",
-      value === 0 ? "最通透" : value === 100 ? "最浓色" : `${value}% 增色`);
+      value === 0 ? "最通透" : value === 100 ? "最浓色" : `${materialClarity(value)}% 增色`);
   }
   glassSave.disabled = !clarityLoaded || clarityBusy || materialClarity(value) === savedClarity;
 }
@@ -576,7 +584,7 @@ fi
 `);
     const text = raw.slice("value:".length);
     const valid = raw.startsWith("value:") && text.length <= 16 &&
-      /^[ \t\r\n]*\d+[ \t\r\n]*$/.test(text) && Number(text) <= 100;
+      /^[ \t\r\n]*\d+(?:\.\d+)?[ \t\r\n]*$/.test(text) && Number(text) <= 100;
     savedClarity = raw === "" ? defaultClarity : valid ? materialClarity(Number(text)) : null;
     if (clarityRevision === initialRevision) glassClarity.value = savedClarity ?? defaultClarity;
     glassSummary.textContent = savedClarity === null ? "" : `${savedClarity}%`;
@@ -632,10 +640,40 @@ window.addEventListener("hashchange", showGlassRoute);
 window.addEventListener("popstate", showGlassRoute);
 
 glassClarity.addEventListener("input", () => {
+  const raw = glassClarity.valueAsNumber;
+  if (Number.isFinite(raw)) {
+    const snapped = snapClarityDetent(raw);
+    if (snapped !== raw) glassClarity.value = snapped;
+  }
   clarityRevision++;
   if (!clarityBusy && clarityLoaded) showGlassStatus("");
   updateGlassPreview();
   if (importedClarity) updateSaveControls();
+});
+
+glassClarity.addEventListener("keydown", event => {
+  const stepBy = {
+    ArrowLeft: -5,
+    ArrowDown: -5,
+    ArrowRight: 5,
+    ArrowUp: 5,
+    PageDown: -10,
+    PageUp: 10,
+  }[event.key];
+  let next;
+  if (stepBy !== undefined) {
+    next = materialClarity(glassClarity.valueAsNumber + stepBy);
+  } else if (event.key === "Home") {
+    next = 0;
+  } else if (event.key === "End") {
+    next = 100;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  if (next === glassClarity.valueAsNumber) return;
+  glassClarity.value = next;
+  glassClarity.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
 async function writeClarity(value, savedRevision) {
@@ -658,7 +696,7 @@ mv -fT "$temp" "$config"
 
 glassSave.addEventListener("click", async () => {
   const draft = glassClarity.valueAsNumber;
-  if (glassSave.disabled || !Number.isInteger(draft) || draft < 0 || draft > 100) return;
+  if (glassSave.disabled || !Number.isFinite(draft) || draft < 0 || draft > 100) return;
   const value = materialClarity(draft);
   const savedRevision = clarityRevision;
   clarityBusy = true;

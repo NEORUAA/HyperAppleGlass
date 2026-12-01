@@ -18,8 +18,9 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <charconv>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -68,21 +69,54 @@ std::string readConfig(int directory, const char* name, size_t limit, bool* vali
     return config;
 }
 
-std::uint32_t readClarity(int directory) {
+float readClarity(int directory) {
     const auto config = readConfig(directory, kClarityFile, 16);
     constexpr std::string_view whitespace = " \t\r\n";
     const auto start = config.find_first_not_of(whitespace);
     if (start == std::string::npos) {
         return hyperapple::kDefaultGlassClarity;
     }
-    const auto* first = config.data() + start;
-    const auto* last = config.data() + config.find_last_not_of(whitespace) + 1;
-    std::uint32_t value = 0;
-    const auto [end, error] = std::from_chars(first, last, value);
-    if (error != std::errc{} || end != last || value > 100) {
+    const auto end = config.find_last_not_of(whitespace) + 1;
+    const auto text = std::string_view(config).substr(start, end - start);
+
+    bool seenDot = false;
+    bool hasDigitsBeforeDot = false;
+    bool hasDigitsAfterDot = false;
+    double value = 0.0;
+    double fractionScale = 0.1;
+    for (const char ch : text) {
+        if (ch == '.') {
+            if (seenDot || !hasDigitsBeforeDot) {
+                return hyperapple::kDefaultGlassClarity;
+            }
+            seenDot = true;
+            continue;
+        }
+        if (ch < '0' || ch > '9') {
+            return hyperapple::kDefaultGlassClarity;
+        }
+        const int digit = ch - '0';
+        if (!seenDot) {
+            hasDigitsBeforeDot = true;
+            value = value * 10.0 + digit;
+            if (value > 100.0) {
+                return hyperapple::kDefaultGlassClarity;
+            }
+        } else {
+            hasDigitsAfterDot = true;
+            value += digit * fractionScale;
+            fractionScale *= 0.1;
+            if (value > 100.0) {
+                return hyperapple::kDefaultGlassClarity;
+            }
+        }
+    }
+    if (!hasDigitsBeforeDot || (seenDot && !hasDigitsAfterDot)) {
         return hyperapple::kDefaultGlassClarity;
     }
-    return ((value + 2) / 5) * 5;
+    const float result = static_cast<float>(value);
+    return std::isfinite(result) && result >= 0.0f && result <= 100.0f
+        ? result : hyperapple::kDefaultGlassClarity;
 }
 
 std::string_view nextField(std::string_view& text, char separator) {
@@ -254,7 +288,7 @@ std::string appPackage(JNIEnv* env, const zygisk::AppSpecializeArgs& args) {
 
 struct AppSettings {
     bool permits;
-    std::uint32_t clarity = hyperapple::kDefaultGlassClarity;
+    float clarity = hyperapple::kDefaultGlassClarity;
 };
 
 AppSettings zygiskAppSettings(zygisk::Api* api, JNIEnv* env, const zygisk::AppSpecializeArgs& args,
@@ -313,8 +347,8 @@ public:
             hyperapple::glassDiagnosticsEnabled() && args->nice_name) {
             const auto name = readJavaString(env_, args->nice_name);
             if (!name.empty()) {
-                __android_log_print(ANDROID_LOG_DEBUG, kLogTag, "Installed Zygisk MiGlass material in %s clarity=%u",
-                                    name.c_str(), settings.clarity);
+                __android_log_print(ANDROID_LOG_DEBUG, kLogTag, "Installed Zygisk MiGlass material in %s clarity=%.2f",
+                                    name.c_str(), static_cast<double>(settings.clarity));
             }
         }
     }
@@ -331,7 +365,7 @@ private:
 
 std::string hyosScope;
 std::string hyosSystemPackages;
-std::uint32_t hyosClarity = hyperapple::kDefaultGlassClarity;
+float hyosClarity = hyperapple::kDefaultGlassClarity;
 hyperapple::GlassHookBackend hyosBackend;
 hyperapple::HyosPltHook hyosPltHook;
 const ZygiskNextAPI* hyosApi;
@@ -381,6 +415,33 @@ bool receiveAll(int fd, void* data, size_t length) {
 
 void onZnCompanionLoaded() {}
 
+bool validClarity(float clarity) {
+    return std::isfinite(clarity) && clarity >= 0.0f && clarity <= 100.0f;
+}
+
+std::uint32_t encodeWireClarity(float clarity) {
+    if (!validClarity(clarity) || clarity == 0.0f) {
+        return 0;
+    }
+    // Keep non-zero float payloads clear of legacy uint32 (0..100) clarity packets.
+    const float normalized = std::max(clarity, 1e-4f);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &normalized, sizeof(bits));
+    return bits;
+}
+
+std::optional<float> decodeWireClarity(std::uint32_t wire) {
+    if (wire <= 100) {
+        return static_cast<float>(wire);
+    }
+    float clarity = 0.0f;
+    std::memcpy(&clarity, &wire, sizeof(clarity));
+    if (validClarity(clarity)) {
+        return clarity;
+    }
+    return std::nullopt;
+}
+
 void sendHyosScope(int fd, int directory) {
     bool scopeValid = false;
     const auto scope = readConfig(directory, kScopeFile, kMaxScopeBytes, &scopeValid);
@@ -388,7 +449,7 @@ void sendHyosScope(int fd, int directory) {
         return;
     }
     const auto systemPackages = readConfig(directory, kSystemPackagesFile, kMaxSystemPackageBytes);
-    const auto clarity = readClarity(directory);
+    const std::uint32_t clarityWire = encodeWireClarity(readClarity(directory));
     const ScopeLengths lengths{
         static_cast<uint32_t>(scope.size()),
         static_cast<uint32_t>(systemPackages.size()),
@@ -396,7 +457,7 @@ void sendHyosScope(int fd, int directory) {
     if (sendAll(fd, &lengths, sizeof(lengths)) &&
         sendAll(fd, scope.data(), scope.size()) &&
         sendAll(fd, systemPackages.data(), systemPackages.size())) {
-        sendAll(fd, &clarity, sizeof(clarity));
+        sendAll(fd, &clarityWire, sizeof(clarityWire));
     }
 }
 
@@ -412,7 +473,7 @@ void onZnSettingsConnected(int fd) {
         if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &kScopeSocketTimeout,
                        sizeof(kScopeSocketTimeout)) == 0) {
             if (request == CompanionRequest::Clarity) {
-                const std::uint32_t reply[]{kClarityReplyTag, readClarity(directory)};
+                const std::uint32_t reply[]{kClarityReplyTag, encodeWireClarity(readClarity(directory))};
                 sendAll(fd, reply, sizeof(reply));
             } else {
                 sendHyosScope(fd, directory);
@@ -441,15 +502,11 @@ bool validScopeLengths(ScopeLengths lengths) {
     return lengths.scope <= kMaxScopeBytes && lengths.systemPackages <= kMaxSystemPackageBytes;
 }
 
-bool validClarity(std::uint32_t clarity) {
-    return clarity <= 100 && clarity % 5 == 0;
-}
-
-std::optional<std::uint32_t> receiveClarity(int fd) {
+std::optional<float> receiveClarity(int fd) {
     // A companion already running during an upgrade may only send the scope.
-    std::uint32_t clarity = 0;
-    if (receiveAll(fd, &clarity, sizeof(clarity)) && validClarity(clarity)) {
-        return clarity;
+    std::uint32_t clarityWire = 0;
+    if (receiveAll(fd, &clarityWire, sizeof(clarityWire))) {
+        return decodeWireClarity(clarityWire);
     }
     return std::nullopt;
 }
@@ -470,7 +527,7 @@ bool receiveHyosScope(int fd) {
 }
 
 struct HyosAppClarity {
-    std::uint32_t value = hyosClarity;
+    float value = hyosClarity;
     const char* source = "inherited";
 };
 
@@ -480,7 +537,10 @@ HyosAppClarity receiveHyosAppClarity(int fd) {
         return {};
     }
     if (reply[0] == kClarityReplyTag) {
-        return validClarity(reply[1]) ? HyosAppClarity{reply[1], "compact"} : HyosAppClarity{};
+        if (const auto clarity = decodeWireClarity(reply[1])) {
+            return {*clarity, "compact"};
+        }
+        return {};
     }
 
     // An older companion sends the full scope response regardless of the request.
@@ -543,8 +603,8 @@ void onHyosAppSpecialized(const ZnHyosAppSpecializeArgs* args) {
     const auto clarity = readHyosAppClarity();
     if (diagnostics) {
         __android_log_print(ANDROID_LOG_DEBUG, kLogTag,
-                            "HyOS material setting process=%s clarity=%u source=%s",
-                            process, clarity.value, clarity.source);
+                            "HyOS material setting process=%s clarity=%.2f source=%s",
+                            process, static_cast<double>(clarity.value), clarity.source);
     }
     const auto result = hyperapple::installGlassMaterial(clarity.value, hyosBackend);
     if (result == hyperapple::InstallResult::Installed && diagnostics) {

@@ -7,10 +7,10 @@ namespace hyperapple {
 
 enum class InstallResult { Skipped, Installed, Retained };
 
-inline constexpr std::uint32_t kDefaultGlassClarity = 50;
+inline constexpr float kDefaultGlassClarity = 50.0f;
 
-constexpr float glassTintAdjustment(std::uint32_t clarity) {
-    return (static_cast<float>(clarity) - kDefaultGlassClarity) / kDefaultGlassClarity;
+constexpr float glassTintAdjustment(float clarity) {
+    return (clarity - kDefaultGlassClarity) / kDefaultGlassClarity;
 }
 
 struct GlassHookBackend {
@@ -18,7 +18,7 @@ struct GlassHookBackend {
     int (*unhook)(void* target);
 };
 
-InstallResult installGlassMaterial(std::uint32_t clarity, GlassHookBackend backend = {}, JavaVM* vm = nullptr,
+InstallResult installGlassMaterial(float clarity, GlassHookBackend backend = {}, JavaVM* vm = nullptr,
                                    bool systemUi = false, bool discoverWindows = false);
 bool glassDiagnosticsEnabled();
 bool windowBackdropDiscoverySupported();

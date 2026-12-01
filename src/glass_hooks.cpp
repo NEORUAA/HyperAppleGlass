@@ -817,7 +817,7 @@ void unregisterWindowBackdrop(std::uint64_t nodeId) {
     }
 }
 
-InstallResult installGlassMaterial(std::uint32_t clarity, GlassHookBackend backend, JavaVM* vm,
+InstallResult installGlassMaterial(float clarity, GlassHookBackend backend, JavaVM* vm,
                                   bool systemUi, bool discoverWindows) {
     static std::mutex installMutex;
     static bool retained = false;
