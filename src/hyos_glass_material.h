@@ -7,6 +7,7 @@ namespace hyperapple {
 
 using HyosPltHook = int (*)(void* base, const char* symbol, void* replacement, void** original);
 
-void installHyosGlassMaterial(float clarity, GlassHookBackend backend, HyosPltHook pltHook);
+void installHyosGlassMaterial(float clarity, GlassHookBackend backend, HyosPltHook pltHook,
+                              const SharedClarityPage* sharedClarity = nullptr);
 
 } // namespace hyperapple

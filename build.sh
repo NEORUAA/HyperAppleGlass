@@ -40,7 +40,7 @@ build_dir="$repo_dir/build"
     "-DCMAKE_TOOLCHAIN_FILE=$ndk_dir/build/cmake/android.toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-35 -DANDROID_STL=c++_static >&2
-"$cmake_exe" --build "$build_dir/cmake" --target hyperappleglass system_packages >&2
+"$cmake_exe" --build "$build_dir/cmake" --target hyperappleglass system_packages clarity_shm >&2
 
 staging_dir=$(mktemp -d "$build_dir/package.XXXXXX")
 trap 'rm -rf -- "$staging_dir"' EXIT
@@ -52,7 +52,7 @@ archive_name="HyperAppleGlass-$module_version.zip"
 (
     cd "$staging_dir/module"
     zip -q -X -r "$staging_dir/$archive_name" \
-        module.prop customize.sh post-fs-data.sh service.sh system-packages zn_modules.txt skip_mount zygisk webroot licenses
+        module.prop customize.sh post-fs-data.sh service.sh system-packages clarity-shm zn_modules.txt skip_mount zygisk webroot licenses
 )
 python3 "$repo_dir/tools/verify_release.py" "$staging_dir/$archive_name"
 mv -f -- "$staging_dir/$archive_name" "$build_dir/$archive_name"

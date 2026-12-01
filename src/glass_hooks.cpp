@@ -88,7 +88,15 @@ JavaVM* javaVm;
 bool diagnostics;
 bool shadeMaterialsEnabled;
 bool discoverWindowBackdrops;
-float tintAdjustment;
+std::atomic<float> fallbackTintAdjustment;
+std::atomic<const SharedClarityPage*> sharedClarityPage;
+
+float currentTintAdjustment() {
+    if (const auto clarity = readSharedClarity(sharedClarityPage.load(std::memory_order_acquire))) {
+        return glassTintAdjustment(*clarity);
+    }
+    return fallbackTintAdjustment.load(std::memory_order_relaxed);
+}
 
 enum class WindowBackdrop { Unregistered, Registered, Blurred };
 
@@ -654,7 +662,7 @@ bool drawGlass(void* self, void* canvas, std::uint8_t alpha) {
     const auto config = displayConfiguration();
     DemoMaterialInputs inputs;
     inputs.material = selectMaterial(containerOwner);
-    inputs.tintAdjustment = tintAdjustment;
+    inputs.tintAdjustment = currentTintAdjustment();
     shape.color = readMiGlassColor(parameters, GlassPath::Background);
     inputs.density = config.density;
     inputs.dark = config.dark;
@@ -739,7 +747,7 @@ bool renderClockGlass(void* canvas, const DemoRect& source, const DemoRect& dest
     const auto config = displayConfiguration();
     DemoMaterialInputs inputs;
     inputs.material = clockBackdrop->material;
-    inputs.tintAdjustment = tintAdjustment;
+    inputs.tintAdjustment = currentTintAdjustment();
     shape.color = readMiGlassColor(parameters, GlassPath::Clock);
     inputs.density = config.density;
     inputs.dark = config.dark;
@@ -818,7 +826,8 @@ void unregisterWindowBackdrop(std::uint64_t nodeId) {
 }
 
 InstallResult installGlassMaterial(float clarity, GlassHookBackend backend, JavaVM* vm,
-                                  bool systemUi, bool discoverWindows) {
+                                  bool systemUi, bool discoverWindows,
+                                  const SharedClarityPage* sharedClarity) {
     static std::mutex installMutex;
     static bool retained = false;
     const std::lock_guard lock(installMutex);
@@ -841,7 +850,8 @@ InstallResult installGlassMaterial(float clarity, GlassHookBackend backend, Java
     demoHwui = resolved;
     diagnostics = glassDiagnosticsEnabled();
     javaVm = vm;
-    tintAdjustment = glassTintAdjustment(clarity);
+    fallbackTintAdjustment.store(glassTintAdjustment(clarity), std::memory_order_relaxed);
+    sharedClarityPage.store(sharedClarity, std::memory_order_release);
     char density[PROP_VALUE_MAX]{};
     if (property("persist.sys.sf.lcd_density", density).empty()) {
         property("ro.sf.lcd_density", density);

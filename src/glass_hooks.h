@@ -1,5 +1,7 @@
 #pragma once
 
+#include "clarity_shm.h"
+
 #include <jni.h>
 #include <cstdint>
 
@@ -7,7 +9,7 @@ namespace hyperapple {
 
 enum class InstallResult { Skipped, Installed, Retained };
 
-inline constexpr float kDefaultGlassClarity = 50.0f;
+inline constexpr float kDefaultGlassClarity = kDefaultClarityValue;
 
 constexpr float glassTintAdjustment(float clarity) {
     return (clarity - kDefaultGlassClarity) / kDefaultGlassClarity;
@@ -19,7 +21,8 @@ struct GlassHookBackend {
 };
 
 InstallResult installGlassMaterial(float clarity, GlassHookBackend backend = {}, JavaVM* vm = nullptr,
-                                   bool systemUi = false, bool discoverWindows = false);
+                                   bool systemUi = false, bool discoverWindows = false,
+                                   const SharedClarityPage* sharedClarity = nullptr);
 bool glassDiagnosticsEnabled();
 bool windowBackdropDiscoverySupported();
 void registerWindowBackdrop(std::uint64_t nodeId);

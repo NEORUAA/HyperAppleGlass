@@ -274,11 +274,11 @@ mv -fT "$temp" "$config"
       await writeClarity(clarity, savedRevision);
     }
     if (scopeSaved && clarity !== null) {
-      showStatus("应用范围和通透度已保存。重启设备后全部生效。");
+      showStatus("应用范围和通透度已保存。通透度将在下一次重绘生效，应用范围需重启设备后全部生效。");
     } else if (scopeSaved) {
       showStatus("已保存。普通应用在进程重启后生效，HyOS 应用需重启设备。");
     } else {
-      showStatus("通透度已保存。重启相关应用或设备后生效。");
+      showStatus("通透度已保存，将在下一次重绘生效。");
     }
   } catch (error) {
     console.error(error);
@@ -695,6 +695,7 @@ temp=$(mktemp "$config.XXXXXX")
 trap 'rm -f "$temp"' EXIT
 printf '%s\\n' '${value}' > "$temp"
 mv -fT "$temp" "$config"
+"\${config%/*}/clarity-shm" "\${config%/*}" '${value}'
 `);
   savedClarity = value;
   clarityLoaded = true;
@@ -703,7 +704,7 @@ mv -fT "$temp" "$config"
     importedClarity = false;
   }
   glassSummary.textContent = `${value}%`;
-  showGlassStatus(`已保存 ${value}%。重启相关应用或设备后生效。`);
+  showGlassStatus(`已保存 ${value}%，将在下一次重绘生效。`);
 }
 
 glassSave.addEventListener("click", async () => {

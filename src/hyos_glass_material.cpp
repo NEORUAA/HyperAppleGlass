@@ -121,7 +121,15 @@ void* originalEmplace;
 void* originalLegacyBindRefract;
 void* originalModernBindRefract;
 bool diagnostics;
-float tintAdjustment;
+std::atomic<float> fallbackTintAdjustment;
+std::atomic<const SharedClarityPage*> sharedClarityPage;
+
+float currentTintAdjustment() {
+    if (const auto clarity = readSharedClarity(sharedClarityPage.load(std::memory_order_acquire))) {
+        return glassTintAdjustment(*clarity);
+    }
+    return fallbackTintAdjustment.load(std::memory_order_relaxed);
+}
 std::atomic<bool> replacementActive;
 std::atomic<unsigned> replacedCalls;
 std::atomic<unsigned> baseLeaseMisses;
@@ -880,7 +888,10 @@ void onEmplace(void* output, void* host, const void* uniform, std::size_t size, 
             alignas(16) std::array<std::byte, kModernUniformSize + kModernTintUniformSize> bytes;
             std::memcpy(bytes.data(), uniform, size);
             std::memcpy(bytes.data() + (legacy ? 420 : 356), extension.data(), sizeof(extension));
-            const std::array sampling{static_cast<float>(capture.atlas.layout.levelCount - 1), tintAdjustment};
+            const std::array sampling{
+                static_cast<float>(capture.atlas.layout.levelCount - 1),
+                currentTintAdjustment(),
+            };
             std::memcpy(bytes.data() + 8, sampling.data(), sizeof(sampling));
             if (!legacy) {
                 std::memcpy(bytes.data() + size, &currentGlass->modernTint, sizeof(currentGlass->modernTint));
@@ -1272,8 +1283,10 @@ int findAppRuntime(dl_phdr_info* image, std::size_t, void* result) {
 
 } // namespace
 
-void installHyosGlassMaterial(float clarity, GlassHookBackend backend, HyosPltHook pltHook) {
-    tintAdjustment = glassTintAdjustment(clarity);
+void installHyosGlassMaterial(float clarity, GlassHookBackend backend, HyosPltHook pltHook,
+                              const SharedClarityPage* sharedClarity) {
+    fallbackTintAdjustment.store(glassTintAdjustment(clarity), std::memory_order_relaxed);
+    sharedClarityPage.store(sharedClarity, std::memory_order_release);
     if (pltHook) {
         void* runtime = nullptr;
         dl_iterate_phdr(findAppRuntime, &runtime);
