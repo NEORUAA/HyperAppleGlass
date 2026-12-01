@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -56,12 +55,6 @@ struct DemoMaterialUniforms {
     std::array<float, 4> face;
     std::array<float, 4> faceFill;
     float luminanceRollOff;
-    float fillCount;
-    std::array<std::array<float, 4>, 4> fills;
-    std::array<float, 4> fillModes;
-    float hasTint;
-    std::array<std::array<float, 4>, 3> tintRows;
-    std::array<float, 4> overlay;
     std::array<std::array<float, 4>, 4> nativeVibrantRows;
     std::array<float, 4> nativeVibrantBias;
     std::array<float, 2> nativeVibrantClamp;
@@ -80,10 +73,10 @@ struct DemoMaterialUniforms {
 
 static_assert(std::is_standard_layout_v<DemoMaterialUniforms>);
 static_assert(std::is_trivially_copyable_v<DemoMaterialUniforms>);
-static_assert(sizeof(DemoMaterialUniforms) == 117 * sizeof(float));
+static_assert(sizeof(DemoMaterialUniforms) == 79 * sizeof(float));
 static_assert(offsetof(DemoMaterialUniforms, nativeAtlasLastLevel) == 8 * sizeof(float));
 static_assert(offsetof(DemoMaterialUniforms, materialOpacity) == 26 * sizeof(float));
-static_assert(offsetof(DemoMaterialUniforms, nativeOutputOrigin) == 96 * sizeof(float));
+static_assert(offsetof(DemoMaterialUniforms, nativeOutputOrigin) == 58 * sizeof(float));
 
 inline float demoMaterialExtentDp(const DemoMaterialInputs& input) {
     // MaterialsDemo's Glass button uses the default Regular recipe at its 50 dp height.
@@ -163,9 +156,6 @@ inline DemoMaterialUniforms makeDemoMaterialUniforms(const DemoMaterialInputs& i
             ? std::array{0.125f, 0.125f, 0.125f, 0.5f * tinted}
             : std::array{1.0f, 1.0f, 1.0f, std::lerp(0.2f, 0.5f, tinted)};
     }
-    for (std::size_t row = 0; row < result.tintRows.size(); ++row) {
-        result.tintRows[row][row] = 1.0f;
-    }
     result.nativeVibrantRows = {{
         {1.1201999187f, -0.1894000024f, -0.0189999994f, 0.0f},
         {-0.0562999994f, 0.9870999455f, -0.0190999992f, 0.0f},
@@ -191,6 +181,13 @@ inline DemoMaterialUniforms makeDemoMaterialUniforms(const DemoMaterialInputs& i
 }
 
 namespace demo_material_detail {
+
+// The no-fill/no-tint endpoint does not consume the full Glasmio fill and tint stack.
+inline constexpr std::string_view kEndpoint = glasmio::kNavigationMaterialEndpointNoFillNoTint;
+inline constexpr auto kFillUniformsStart = kEndpoint.find("uniform float fillCount;");
+inline constexpr auto kEndpointBodyStart = kEndpoint.find("float materialLum(");
+static_assert(kFillUniformsStart != std::string_view::npos && kEndpointBodyStart != std::string_view::npos &&
+              kFillUniformsStart < kEndpointBodyStart);
 
 inline constexpr std::string_view kAnalyticField = R"(
 float3 demoMaterialField(float2 p) { return glassField(p * nativeOutputScale, 0.0); }
@@ -245,7 +242,7 @@ uniform float4 miGlassLuminance;
 uniform float2 miGlassTintFilter;
 
 // Private to the shader invocation and shared by the face and edge completion.
-float4 miGlassWideBlur = float4(1.0);
+float4 miGlassTintFactor = float4(1.0, 1.0, 1.0, 0.0);
 
 float miGlassLuma(float3 color) {
     return dot(color, float3(.2126, .7152, .0722));
@@ -262,6 +259,26 @@ float3 miGlassDarker(float3 color) {
     float weight = end > start ? smoothstep(start, end, luma)
                  : end < start ? 1.0 - smoothstep(end, start, luma) : step(start, luma);
     return mix(color, float3(.07874, .02848, .09278), miGlassTintFilter.y * weight);
+}
+float4 computeMiGlassTintFactor(float2 samplePoint) {
+    if (miGlassTint.a == 0.0 && miGlassTintBackdrop.x == 1.0 && miGlassTintBackdrop.y == 0.0) {
+        return float4(1.0, 1.0, 1.0, 0.0);
+    }
+    float3 backdrop = float3(1.0);
+    if (miGlassTintBackdrop.x != 1.0) {
+        float4 wideBlur = nativeAtlasSample(samplePoint, nativeGlassLod(nativeAtlasRadii.y));
+        backdrop = miGlassAdjust(miGlassDarker(wideBlur.rgb / max(wideBlur.a, .000001)),
+            miGlassTintBackdrop.z, miGlassTintBackdrop.w);
+        backdrop = mix(backdrop, float3(1.0), miGlassTintBackdrop.x);
+    }
+    float luminance = clamp(miGlassLuma(backdrop), 0.0, 1.0);
+    float burn = pow(luminance, miGlassTintFilter.x) - .5;
+    float ratio = .8 * mix(luminance, 1.0, 1.587 * burn * burn * burn + .5);
+    float3 tint = mix(float3(1.0), backdrop, ratio);
+    float tintMean = dot(tint, float3(1.0 / 3.0));
+    tint = mix(float3(tintMean), tint, smoothstep(0.0, .4, length(backdrop - tintMean)));
+    tint = mix(tint, miGlassTint.rgb, miGlassTint.a);
+    return float4(tint, miGlassTintBackdrop.y * ratio);
 }
 float4 applyMiGlassColor(float4 face) {
     float alpha = face.a;
@@ -280,20 +297,7 @@ float4 applyMiGlassColor(float4 face) {
     }
     color = miGlassAdjust(color, miGlassTone.x, miGlassTone.y);
     if (miGlassTint.a != 0.0 || miGlassTintBackdrop.x != 1.0 || miGlassTintBackdrop.y != 0.0) {
-        float3 backdrop = float3(1.0);
-        if (miGlassTintBackdrop.x != 1.0) {
-            backdrop = miGlassAdjust(miGlassDarker(miGlassWideBlur.rgb / max(miGlassWideBlur.a, .000001)),
-                miGlassTintBackdrop.z, miGlassTintBackdrop.w);
-            backdrop = mix(backdrop, float3(1.0), miGlassTintBackdrop.x);
-        }
-        float luminance = clamp(miGlassLuma(backdrop), 0.0, 1.0);
-        float burn = pow(luminance, miGlassTintFilter.x) - .5;
-        float ratio = .8 * mix(luminance, 1.0, 1.587 * burn * burn * burn + .5);
-        float3 tint = mix(float3(1.0), backdrop, ratio);
-        float tintMean = dot(tint, float3(1.0 / 3.0));
-        tint = mix(float3(tintMean), tint, smoothstep(0.0, .4, length(backdrop - tintMean)));
-        tint = mix(tint, miGlassTint.rgb, miGlassTint.a);
-        color = mix(color * tint, tint, miGlassTintBackdrop.y * ratio);
+        color = mix(color * miGlassTintFactor.rgb, miGlassTintFactor.rgb, miGlassTintFactor.a);
     }
     return float4(color * alpha, alpha);
 }
@@ -314,10 +318,7 @@ float4 finishMiGlassColor(float4 completed, float3 original) {
 )";
 
 inline constexpr std::string_view kMiGlassBackdrop = R"(
-    // The original uses a wide blur sampled in display coordinates before refraction.
-    if (miGlassTintBackdrop.x != 1.0) {
-        miGlassWideBlur = nativeAtlasSample(samplePoint, nativeGlassLod(nativeAtlasRadii.y));
-    }
+    miGlassTintFactor = computeMiGlassTintFactor(samplePoint);
 )";
 
 inline constexpr std::string_view kCompletionBindings = R"(
@@ -393,69 +394,55 @@ inline std::string composeCompletion(std::string_view sampling, bool useNormal, 
     const std::string_view pressUniforms = usePress ? kPressUniforms : std::string_view{};
     const std::string_view pressFunctions = usePress ? kNativePressGlowApplyFunctions : std::string_view{};
     const std::string_view pressCompletion = usePress ? kPressCompletion : std::string_view{};
+    const std::initializer_list<std::string_view> parts{
+        kGlassSdfShader,
+        sampling,
+        kNativeAtlasMaterialFunctions,
+        kEndpoint.substr(0, kFillUniformsStart),
+        kEndpoint.substr(kEndpointBodyStart),
+        kNativeGlassEdgeFunctions,
+        kNativeCasdfHighlightMaskFunctions,
+        kNativeVibrantColorMatrixFunctions,
+        kNativeGlassCompletionShaderPrefixBody,
+        normalUniforms,
+        pressUniforms,
+        useHostColor ? kMiGlassColor : std::string_view{},
+        useNormal ? kNormalField : kAnalyticField,
+        pressFunctions,
+        kCompletionBindings,
+        useHostColor ? "    result = applyMiGlassColor(result);\n" : "",
+        kCompletionBindingsEnd,
+        kNativeGlassCompletionShaderBodyPrefixWithoutShadow,
+        kCompletionShape,
+        useHostColor ? kMiGlassBackdrop : std::string_view{},
+        kNativeGlassCompletionAfterTintMaskWithoutShadow,
+        "nativeAtlasBilinear(samplePoint, 0)",
+        kNativeGlassCompletionOriginalSuffixWithoutShadow,
+        kCompletionCall,
+        pressCompletion,
+        useHostColor ? "    completed = finishMiGlassColor(completed, original);\n" : "",
+        "    completed *= coverage;\n",
+        kNativeGlassCompletionShaderSuffix,
+    };
+    std::size_t length = 0;
+    for (const auto part : parts) {
+        length += part.size();
+    }
     std::string shader;
-    for (const auto part : std::initializer_list<std::string_view>{
-             kGlassSdfShader,
-             sampling,
-             kNativeAtlasMaterialFunctions,
-             kNavigationMaterialEndpointNoFillNoTint,
-             kNativeGlassEdgeFunctions,
-             kNativeCasdfHighlightMaskFunctions,
-             kNativeVibrantColorMatrixFunctions,
-             kNativeGlassCompletionShaderPrefixBody,
-             normalUniforms,
-             pressUniforms,
-             useHostColor ? kMiGlassColor : std::string_view{},
-             useNormal ? kNormalField : kAnalyticField,
-             pressFunctions,
-             kCompletionBindings,
-             useHostColor ? "    result = applyMiGlassColor(result);\n" : "",
-             kCompletionBindingsEnd,
-             kNativeGlassCompletionShaderBodyPrefixWithoutShadow,
-             kCompletionShape,
-             useHostColor ? kMiGlassBackdrop : std::string_view{},
-             kNativeGlassCompletionAfterTintMaskWithoutShadow,
-             "nativeAtlasBilinear(samplePoint, 0)",
-             kNativeGlassCompletionOriginalSuffixWithoutShadow,
-             kCompletionCall,
-             pressCompletion,
-             useHostColor ? "    completed = finishMiGlassColor(completed, original);\n" : "",
-             "    completed *= coverage;\n",
-             kNativeGlassCompletionShaderSuffix,
-         }) {
+    shader.reserve(length);
+    for (const auto part : parts) {
         shader.append(part);
     }
     return shader;
 }
 
-// Optional parameters follow the material uniforms in normal, press and MiGlass color order.
-inline const std::string& materialShader(bool colorManaged, bool useNormal, bool usePress,
-                                        bool useHostColor) {
-    using namespace glasmio;
-    const auto build = [](bool managed, bool normal, bool press, bool tint) {
-        const std::string_view sampling = managed ? kNativeRegularHardwareManagedSampling
-                                                  : kNativeRegularHardwareSdrSampling;
-        return composeCompletion(sampling, normal, press, tint);
-    };
-    // Lazily compose the requested topology; common analytic surfaces carry no extra children.
-    struct Variant {
-        std::once_flag init;
-        std::string source;
-    };
-    static std::array<Variant, 16> variants;
-    const int index = int(colorManaged) | (int(useNormal) << 1) | (int(usePress) << 2) | (int(useHostColor) << 3);
-    auto& variant = variants[index];
-    std::call_once(variant.init, [&] {
-        variant.source = build(colorManaged, useNormal, usePress, useHostColor);
-    });
-    return variant.source;
-}
-
 }  // namespace demo_material_detail
 
-inline const std::string& demoMaterialShaderSource(bool colorManaged = false, bool useNormal = false, bool usePress = false,
-                                                   bool useHostColor = false) {
-    return demo_material_detail::materialShader(colorManaged, useNormal, usePress, useHostColor);
+inline std::string demoMaterialShaderSource(bool colorManaged = false, bool useNormal = false,
+                                            bool usePress = false, bool useHostColor = false) {
+    const std::string_view sampling = colorManaged ? glasmio::kNativeRegularHardwareManagedSampling
+                                                   : glasmio::kNativeRegularHardwareSdrSampling;
+    return demo_material_detail::composeCompletion(sampling, useNormal, usePress, useHostColor);
 }
 
 }  // namespace hyperapple

@@ -150,11 +150,13 @@ const void* getEffect(Effect effect, bool managed, bool useNormal = false, bool 
         : 2u + unsigned(managed) + 2u * unsigned(useNormal) + 4u * unsigned(usePress) +
             8u * unsigned(useHostColor)];
     std::call_once(slot.once, [&] {
-        const std::string_view source = effect == Effect::Downsample
-            ? managed ? glasmio::kNativeMipTextureManagedDownsampleShader
-                      : glasmio::kNativeMipTextureSdrDownsampleShader
-            : std::string_view(demoMaterialShaderSource(managed, useNormal, usePress, useHostColor));
-        slot.program = compileEffect(source);
+        if (effect == Effect::Downsample) {
+            slot.program = compileEffect(managed ? glasmio::kNativeMipTextureManagedDownsampleShader
+                                                 : glasmio::kNativeMipTextureSdrDownsampleShader);
+        } else {
+            const auto source = demoMaterialShaderSource(managed, useNormal, usePress, useHostColor);
+            slot.program = compileEffect(source);
+        }
     });
     return slot.program;
 }
@@ -181,6 +183,8 @@ DemoShaderRef runtimeShader(const void* effect, std::span<const std::byte> unifo
 struct PixelSize {
     int width;
     int height;
+
+    bool operator==(const PixelSize&) const = default;
 
     std::array<float, 2> floats() const {
         return {static_cast<float>(width), static_cast<float>(height)};
@@ -246,8 +250,17 @@ struct MipUniforms {
 
 static_assert(sizeof(MipUniforms) == 18 * sizeof(float));
 
-DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo, DemoMaterialInputs& inputs,
-                      bool managed) {
+// These values fully determine the texels recorded for a given source image and target format.
+struct AtlasGeometry {
+    PixelSize baseSize;
+    int requestedLod;
+    int firstSampledMip;
+    std::array<float, 4> sourceTransform;
+
+    bool operator==(const AtlasGeometry&) const = default;
+};
+
+AtlasGeometry atlasGeometry(const DemoRect& source, DemoMaterialInputs& inputs) {
     const float scale = inputs.captureScale;
     const float pointScale = scale * inputs.density;
     const int requestedLod = static_cast<int>(std::ceil(demoMaterialLod(8.0f * pointScale)));
@@ -264,6 +277,17 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
         static_cast<int>(std::ceil(inputs.width * scale + padding * 2.0f)),
         static_cast<int>(std::ceil(inputs.height * scale + padding * 2.0f)),
     };
+    const float sx = inputs.width * scale / source.width();
+    const float sy = inputs.height * scale / source.height();
+    inputs.captureOrigin = {padding, padding};
+    inputs.atlasBaseSize = baseSize.floats();
+    return {baseSize, requestedLod, firstSampledMip,
+            {sx, sy, padding - source.left * sx, padding - source.top * sy}};
+}
+
+DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo, DemoMaterialInputs& inputs,
+                       bool managed, const AtlasGeometry& geometry) {
+    const auto& [baseSize, requestedLod, firstSampledMip, sourceTransform] = geometry;
     const bool hasMips = requestedLod > 0 && (baseSize.width > 1 || baseSize.height > 1);
     const bool row = baseSize.width >= baseSize.height;
     const PixelSize atlasSize{
@@ -278,9 +302,8 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
     if (!atlas) {
         return {};
     }
-    const float sx = inputs.width * scale / backdrop.source.width();
-    const float sy = inputs.height * scale / backdrop.source.height();
-    const auto matrix = affine(sx, sy, padding - backdrop.source.left * sx, padding - backdrop.source.top * sy);
+    const auto& [sx, sy, tx, ty] = sourceTransform;
+    const auto matrix = affine(sx, sy, tx, ty);
     auto source = imageShader(backdrop.image, &matrix, kDecal, false);
     if (!source) {
         return {};
@@ -290,8 +313,6 @@ DemoImageRef makeAtlas(const DemoBackdrop& backdrop, const ImageInfo& outputInfo
     producer.setShader(std::move(source));
     void* atlasCanvas = getCanvas(atlas);
     producer.draw(atlasCanvas, baseSize.bounds());
-    inputs.captureOrigin = {padding, padding};
-    inputs.atlasBaseSize = baseSize.floats();
     auto level = snapshot(atlas);
     if (!level || !hasMips) {
         return level;
@@ -366,20 +387,25 @@ const DemoShaderRef& backdropAtlasShader(const DemoBackdrop& backdrop, const Ima
         const void* colorSpace;
         std::uint32_t imageId;
         int colorType;
+        bool managed;
+
+        bool operator==(const Key&) const = default;
+    };
+    struct Tile {
         DemoRect source;
         float width;
         float height;
         float density;
         float captureScale;
         DemoMaterial material;
-        bool managed;
 
-        bool operator==(const Key&) const = default;
+        bool operator==(const Tile&) const = default;
     };
     struct Entry {
         Key key{};
-        std::array<float, 2> origin;
-        std::array<float, 2> baseSize;
+        Tile tile{};
+        AtlasGeometry geometry{};
+        std::array<float, 2> origin{};
         float lastLevel = 0.0f;
         float mipRow = 0.0f;
         DemoShaderRef shader;
@@ -397,22 +423,39 @@ const DemoShaderRef& backdropAtlasShader(const DemoBackdrop& backdrop, const Ima
     thread_local Cache cache;
     const Key key{
         backdrop.context, backdrop.image, outputInfo.colorSpace,
-        read<std::uint32_t>(backdrop.image, kDemoImageUniqueIdOffset), outputInfo.colorType,
-        backdrop.source, inputs.width, inputs.height, inputs.density, inputs.captureScale,
-        inputs.material, managed,
+        read<std::uint32_t>(backdrop.image, kDemoImageUniqueIdOffset), outputInfo.colorType, managed,
     };
+    const Tile tile{backdrop.source, inputs.width, inputs.height, inputs.density, inputs.captureScale,
+                    inputs.material};
+    const auto reuse = [&](Entry& entry) -> const DemoShaderRef& {
+        inputs.captureOrigin = entry.origin;
+        inputs.atlasBaseSize = entry.geometry.baseSize.floats();
+        inputs.atlasLastLevel = entry.lastLevel;
+        inputs.atlasMipRow = entry.mipRow;
+        entry.lastUse = ++cache.clock;
+        return entry.shader;
+    };
+    bool sameSource = false;
     for (auto& entry : cache.entries) {
         if (entry.shader && entry.key == key) {
-            inputs.captureOrigin = entry.origin;
-            inputs.atlasBaseSize = entry.baseSize;
-            inputs.atlasLastLevel = entry.lastLevel;
-            inputs.atlasMipRow = entry.mipRow;
-            entry.lastUse = ++cache.clock;
-            return entry.shader;
+            if (entry.tile == tile) {
+                return reuse(entry);
+            }
+            sameSource = true;
         }
     }
 
-    const auto atlas = makeAtlas(backdrop, outputInfo, inputs, managed);
+    const auto geometry = atlasGeometry(backdrop.source, inputs);
+    if (sameSource) {
+        for (auto& entry : cache.entries) {
+            if (entry.shader && entry.key == key && entry.geometry == geometry) {
+                entry.tile = tile;
+                entry.origin = inputs.captureOrigin;
+                return reuse(entry);
+            }
+        }
+    }
+    const auto atlas = makeAtlas(backdrop, outputInfo, inputs, managed, geometry);
     if (!atlas) {
         return temporary;
     }
@@ -437,8 +480,8 @@ const DemoShaderRef& backdropAtlasShader(const DemoBackdrop& backdrop, const Ima
     }
     auto& entry = *std::min_element(cache.entries.begin(), cache.entries.end(), oldest);
     cache.pixels += pixels - entry.pixels;
-    entry = {key, inputs.captureOrigin, inputs.atlasBaseSize, inputs.atlasLastLevel,
-             inputs.atlasMipRow, std::move(temporary), pixels, ++cache.clock};
+    entry = {key, tile, geometry, inputs.captureOrigin, inputs.atlasLastLevel, inputs.atlasMipRow,
+             std::move(temporary), pixels, ++cache.clock};
     return entry.shader;
 }
 

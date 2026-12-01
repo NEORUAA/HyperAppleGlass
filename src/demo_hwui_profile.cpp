@@ -264,13 +264,16 @@ bool matches(const Image& image, std::uintptr_t address, const CodeRecipe& recip
     return hash == recipe.hash;
 }
 
-constexpr std::uint8_t anchorBucket(std::uint32_t instruction) {
-    return static_cast<std::uint8_t>((instruction ^ (instruction >> 16)) * 0x9e3779b1U >> 24);
+constexpr std::size_t kAnchorBits = 12;
+constexpr std::size_t kAnchorBuckets = std::size_t{1} << kAnchorBits;
+
+constexpr std::size_t anchorBucket(std::uint32_t instruction) {
+    return ((instruction ^ (instruction >> 13)) * 0x9e3779b1U) >> (32 - kAnchorBits);
 }
 
 constexpr auto kAnchorIndex = [] {
     struct Index {
-        std::array<std::int16_t, 256> heads{};
+        std::array<std::int16_t, kAnchorBuckets> heads{};
         std::array<std::int16_t, kCodeRecipes.size()> next{};
     } index;
     static_assert(kCodeRecipes.size() <= std::numeric_limits<std::int16_t>::max());

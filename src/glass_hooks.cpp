@@ -165,6 +165,41 @@ struct DisplayConfiguration {
 
 DisplayConfiguration defaultConfiguration;
 
+struct JavaConfigMethods {
+    jclass resourcesClass = nullptr;
+    jmethodID getSystem = nullptr;
+    jmethodID getConfiguration = nullptr;
+    jfieldID densityDpi = nullptr;
+    jfieldID uiMode = nullptr;
+};
+
+const JavaConfigMethods* configurationMethods(JNIEnv* env) {
+    static std::mutex mutex;
+    static JavaConfigMethods methods;
+    const std::lock_guard lock(mutex);
+    if (methods.resourcesClass) {
+        return &methods;
+    }
+    const auto resources = env->FindClass("android/content/res/Resources");
+    const auto config = resources ? env->FindClass("android/content/res/Configuration") : nullptr;
+    if (!config) {
+        return nullptr;
+    }
+    JavaConfigMethods next;
+    next.getSystem = env->GetStaticMethodID(resources, "getSystem", "()Landroid/content/res/Resources;");
+    if (!next.getSystem) return nullptr;
+    next.getConfiguration = env->GetMethodID(resources, "getConfiguration", "()Landroid/content/res/Configuration;");
+    if (!next.getConfiguration) return nullptr;
+    next.densityDpi = env->GetFieldID(config, "densityDpi", "I");
+    if (!next.densityDpi) return nullptr;
+    next.uiMode = env->GetFieldID(config, "uiMode", "I");
+    if (!next.uiMode) return nullptr;
+    next.resourcesClass = static_cast<jclass>(env->NewGlobalRef(resources));
+    if (!next.resourcesClass) return nullptr;
+    methods = next;
+    return &methods;
+}
+
 void loadJavaConfiguration(DisplayConfiguration& config) {
     if (!javaVm) {
         return;
@@ -172,38 +207,28 @@ void loadJavaConfiguration(DisplayConfiguration& config) {
     JNIEnv* env = nullptr;
     const auto status = javaVm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
     const bool attach = status == JNI_EDETACHED;
-    if ((attach && javaVm->AttachCurrentThreadAsDaemon(&env, nullptr) != JNI_OK) || !env ||
-        env->ExceptionCheck()) {
+    if ((attach && javaVm->AttachCurrentThreadAsDaemon(&env, nullptr) != JNI_OK) || !env) {
         return;
     }
-    if (env->PushLocalFrame(12) == JNI_OK) {
-        // System resources provide density overrides and the current device night mode.
-        const auto resourcesClass = env->FindClass("android/content/res/Resources");
-        if (resourcesClass) {
-            const auto system = env->GetStaticMethodID(resourcesClass, "getSystem", "()Landroid/content/res/Resources;");
-            const auto configuration = env->GetMethodID(resourcesClass, "getConfiguration", "()Landroid/content/res/Configuration;");
-            if (system && configuration && !env->ExceptionCheck()) {
-                const auto resources = env->CallStaticObjectMethod(resourcesClass, system);
+    if (!env->ExceptionCheck()) {
+        if (env->PushLocalFrame(8) == JNI_OK) {
+            if (const auto* methods = configurationMethods(env)) {
+                const auto resources = env->CallStaticObjectMethod(methods->resourcesClass, methods->getSystem);
                 const auto value = resources && !env->ExceptionCheck()
-                    ? env->CallObjectMethod(resources, configuration) : nullptr;
+                    ? env->CallObjectMethod(resources, methods->getConfiguration) : nullptr;
                 if (value && !env->ExceptionCheck()) {
-                    const auto type = env->GetObjectClass(value);
-                    const auto density = env->GetFieldID(type, "densityDpi", "I");
-                    const auto uiMode = env->GetFieldID(type, "uiMode", "I");
-                    if (density && uiMode && !env->ExceptionCheck()) {
-                        const int dpi = env->GetIntField(value, density);
-                        if (dpi >= 20 && dpi <= 2560) {
-                            config.density = dpi / 160.0f;
-                        }
-                        config.dark = (env->GetIntField(value, uiMode) & 0x30) == 0x20;
+                    const int dpi = env->GetIntField(value, methods->densityDpi);
+                    if (dpi >= 20 && dpi <= 2560) {
+                        config.density = dpi / 160.0f;
                     }
+                    config.dark = (env->GetIntField(value, methods->uiMode) & 0x30) == 0x20;
                 }
             }
+            env->PopLocalFrame(nullptr);
         }
-        env->PopLocalFrame(nullptr);
-    }
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
     }
     if (attach) {
         javaVm->DetachCurrentThread();
