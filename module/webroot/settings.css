@@ -450,8 +450,28 @@ textarea[aria-invalid="true"] { border-color: var(--error); }
   line-height: 1.2;
 }
 
+.glass-preview-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+}
+
+.glass-preview[data-renderer="webgl2"] #glass-preview-scroller {
+  opacity: 0;
+}
+
+.glass-preview[data-renderer="webgl2"] .glass-preview-control::before,
+.glass-preview[data-renderer="webgl2"] .glass-preview-control::after {
+  content: none;
+}
+
 .glass-preview-controls {
   position: absolute;
+  z-index: 2;
   inset: auto var(--glass-preview-control-inset) var(--glass-preview-control-inset);
   display: flex;
   align-items: center;

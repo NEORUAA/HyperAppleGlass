@@ -460,7 +460,9 @@ const settingsHome = byId("settings-home");
 const glassPage = byId("glass-page");
 const openGlassPage = byId("open-glass-page");
 const glassClarity = byId("glass-clarity");
+const glassPreview = byId("glass-preview");
 const glassScroller = byId("glass-preview-scroller");
+const glassControls = glassPreview.querySelector(".glass-preview-controls");
 const firstGlassDetail = byId("glass-preview-first-detail");
 const glassPrimaryBlur = byId("glass-primary-blur");
 const glassFillBlend = byId("glass-fill-blend");
@@ -476,6 +478,14 @@ const glassSave = byId("glass-save");
 const glassStatus = byId("glass-status");
 const glassRoute = "#glass";
 const glassDarkScheme = matchMedia("(prefers-color-scheme: dark)");
+const webglGlassPreview = typeof window.createWebGLGlassPreview === "function"
+  ? window.createWebGLGlassPreview({
+      preview: glassPreview,
+      scroller: glassScroller,
+      controls: glassControls,
+      darkQuery: glassDarkScheme,
+    })
+  : null;
 let savedClarity = defaultClarity;
 let clarityLoaded = false;
 let clarityBusy = false;
@@ -562,6 +572,7 @@ function updateGlassPreview() {
   if (previewClarity !== value) {
     previewClarity = value;
     glassPage.style.setProperty("--clarity", `${value}%`);
+    webglGlassPreview?.setClarity(value);
     updateGlassFilters(value);
     glassClarity.setAttribute("aria-valuetext",
       value === 0 ? "最通透" : value === 100 ? "最浓色" : `${materialClarity(value)}% 增色`);
@@ -618,6 +629,7 @@ function showGlassRoute() {
       const controls = glassPage.querySelector(".glass-preview-controls").getBoundingClientRect();
       glassScroller.scrollTop += detail.top - controls.top + Math.min(70, scroller.height * 0.2);
     }
+    webglGlassPreview?.refresh();
     loadClarity();
   } else {
     openGlassPage.focus({ preventScroll: true });
