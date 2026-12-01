@@ -186,7 +186,8 @@ float3 nativeAtlasRayAddress(float2 coordinate, float3 field, bool outer) {
     return float3(coordinate + field.yz * displacement, lod);
 }
 float4 nativeAtlasFiltered(float2 coordinate, float3 field) {
-    bool hasFill = nativeAtlasRadii.y > 0.0 && nativeAtlasFillWeights.z > 0.0;
+    bool hasFill = nativeAtlasRadii.y > 0.0 &&
+        (nativeAtlasFillWeights.x > 0.0 || nativeAtlasFillWeights.y > 0.0 || nativeAtlasFillWeights.z > 0.0);
     float outerOpacity = nativeAtlasOuterOpacity > 0.0
         ? nativeGlassRefractionWeight(field.x, -pointScale, 0.0, nativeAtlasOuterOpacity) : 0.0;
     float fillLod = hasFill ? nativeGlassLod(nativeAtlasRadii.y) : 0.0;
@@ -1006,7 +1007,8 @@ float3 nativeAtlasRayAddress(float2 coordinate, float3 field, bool outer) {
     return float3(coordinate + field.yz * displacement, lod);
 }
 float4 nativeAtlasFiltered(float2 coordinate, float3 field) {
-    bool hasFill = nativeAtlasRadii.y > 0.0 && nativeAtlasFillWeights.z > 0.0;
+    bool hasFill = nativeAtlasRadii.y > 0.0 &&
+        (nativeAtlasFillWeights.x > 0.0 || nativeAtlasFillWeights.y > 0.0 || nativeAtlasFillWeights.z > 0.0);
     float outerOpacity = nativeAtlasOuterOpacity > 0.0
         ? nativeGlassRefractionWeight(field.x, -pointScale, 0.0, nativeAtlasOuterOpacity) : 0.0;
     float fillLod = hasFill ? nativeGlassLod(nativeAtlasRadii.y) : 0.0;

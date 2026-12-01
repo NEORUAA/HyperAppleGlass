@@ -504,25 +504,22 @@ function glassColorMatrix(saturation, luminanceScale, bias) {
 function updateGlassFilters(value) {
   const regular = Math.min(value, 50) / 50;
   const tinted = Math.max(value - 50, 0) / 50;
-  const blur = 0.75 + 4.25 * regular;
-  const lightCoat = 0.2 * regular + 0.22 * tinted;
-  const darkCoat = 0.24 * tinted;
-  const lightLumaRange = 0.955 - 0.325 * regular;
+  const lightCoat = 0.2 * regular + 0.3 * tinted;
+  const darkCoat = 0.5 * tinted;
 
-  // Screen-aligned fill uses Glasmio's darken/lighten pass followed by a normal blend.
-  const soften = 0.5 * regular;
-  const minMax = 0.9 * regular;
-  // Native Regular adds frost through the fill at this size. The tinted end also frosts the primary sample.
-  glassPrimaryBlur.setAttribute("stdDeviation", 0.75 * (1 - regular) + 5 * tinted);
+  // Screen-aligned fill uses Glasmio's Regular diffusion pass followed by a normal blend.
+  const soften = 0.5 * regular + 0.5 * tinted;
+  const minMax = 0.9 * (0.75 + 0.25 * regular);
+  glassPrimaryBlur.setAttribute("stdDeviation", 5);
   glassBlendWeights.setAttribute("k2", (1 - minMax) * (1 - soften));
   glassBlendWeights.setAttribute("k3", minMax * (1 - soften));
   glassFillWeight.setAttribute("k3", soften);
 
-  // Glasmio's small Navigation Glass face, from Clear to Regular.
+  // Glasmio's Regular Navigation Glass face.
   glassLightTone.setAttribute("values", glassColorMatrix(
-    (1.06 + 0.14 * regular) * (1 - lightCoat),
-    lightLumaRange * (1 - lightCoat),
-    (0.125 + 0.275 * regular) * (1 - lightCoat) + lightCoat,
+    1.2 * (1 - lightCoat),
+    0.63 * (1 - lightCoat),
+    0.4 * (1 - lightCoat) + lightCoat,
   ));
 
   // The dark face is RGB * gain(Y) + offset(Y), with Glasmio's highlight roll-off.
@@ -531,27 +528,25 @@ function updateGlassFilters(value) {
   const offsets = [];
   for (let step = 0; step <= 16; step++) {
     const luma = step / 16;
-    const compression = 0.4 * regular * luma;
+    const compression = 0.4 * luma;
     const gain = 1 - compression;
-    const chroma = (1.06 + 0.24 * regular) * (1 + 0.3 * compression);
+    const chroma = 1.3 * (1 + 0.3 * compression);
     gains.push((gain * chroma / 1.3).toFixed(6));
-    offsets.push((0.375 + gain * (0.955 + 0.045 * regular - chroma) * luma).toFixed(6));
+    offsets.push((0.375 + gain * (1 - chroma) * luma).toFixed(6));
   }
   glassDarkGain.setAttribute("tableValues", gains.join(" "));
   glassDarkOffset.setAttribute("tableValues", offsets.join(" "));
   glassDarkTone.setAttribute("k2", 1.3 * (1 - darkCoat));
   glassDarkTone.setAttribute("k3", 1 - darkCoat);
-  glassDarkTone.setAttribute("k4", -0.25 * (1 - darkCoat));
+  glassDarkTone.setAttribute("k4", -0.25 * (1 - darkCoat) + 0.125 * darkCoat);
 
-  // Navigation Glass's vibrant highlight matrices interpolate between the same endpoints.
-  glassEdgeTone.setAttribute("values", glassColorMatrix(
-    1.3333 - 0.1568 * regular, 1.2666 - 0.3548 * regular, 0.2 - 0.0529 * regular,
-  ));
-  glassPage.style.setProperty("--glass-preview-blur", `${blur}px`);
+  // Navigation Glass's vibrant highlight matrix.
+  glassEdgeTone.setAttribute("values", glassColorMatrix(1.1765, 0.9118, 0.1471));
+  glassPage.style.setProperty("--glass-preview-blur", "5px");
   glassPage.style.setProperty("--glass-preview-fill", lightCoat);
   glassPage.style.setProperty("--glass-preview-dark-fill", darkCoat);
-  glassPage.style.setProperty("--glass-preview-inner-shadow", 0.06 * regular);
-  glassPage.style.setProperty("--glass-preview-outer-shadow", 0.04 * regular);
+  glassPage.style.setProperty("--glass-preview-inner-shadow", 0.06);
+  glassPage.style.setProperty("--glass-preview-outer-shadow", 0.04);
 }
 
 function updateGlassPreview() {

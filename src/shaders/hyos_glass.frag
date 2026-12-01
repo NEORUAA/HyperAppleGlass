@@ -344,7 +344,7 @@ float nativeAtlasLastLevel = 0.0;
 float nativeAtlasMipRow = 0.0;
 vec2 invAtlasTextureSize = vec2(1.0);
 vec2 nativeAtlasRadii = vec2(0.0);
-vec3 nativeAtlasBlurParameters = vec3(-25.0, 0.0, 0.0);
+const vec3 nativeAtlasBlurParameters = vec3(-25.0, 0.0, 0.0);
 vec4 nativeAtlasLensParameters = vec4(0.0);
 vec3 nativeAtlasFillWeights = vec3(0.0);
 vec4 face = vec4(0.0);
@@ -451,17 +451,15 @@ void main() {
     faceFill = vec4(1.0, 1.0, 1.0, dark ? 0.0 : .2);
     luminanceRollOff = dark ? .4 : 0.0;
     if (glass.tintAdjustment < 0.0) {
-        float clear = -glass.tintAdjustment;
-        nativeAtlasRadii.x = mix(5.0, .75, clear) * pointScale;
-        nativeAtlasFillWeights *= 1.0 - clear;
-        face.xyz = mix(face.xyz, vec3(1.06, .125, 1.08), clear);
+        float clear = min(-glass.tintAdjustment, 1.0);
+        nativeAtlasFillWeights.xy *= 1.0 - .25 * clear;
+        nativeAtlasFillWeights.z *= 1.0 - clear;
         faceFill.a *= 1.0 - clear;
-        luminanceRollOff *= 1.0 - clear;
     } else if (glass.tintAdjustment > 0.0) {
-        float tinted = glass.tintAdjustment;
-        nativeAtlasBlurParameters.yz = vec2(tinted);
-        faceFill = dark ? vec4(0.0, 0.0, 0.0, .24 * tinted)
-                        : vec4(1.0, 1.0, 1.0, mix(.2, .42, tinted));
+        float tinted = min(glass.tintAdjustment, 1.0);
+        nativeAtlasFillWeights.z = mix(.5, 1.0, tinted);
+        faceFill = dark ? vec4(.125, .125, .125, .5 * tinted)
+                        : vec4(1.0, 1.0, 1.0, mix(.2, .5, tinted));
     }
     vec2 atlasTextureSize = vec2(textureSize(mipAtlas, 0));
     invAtlasTextureSize = 1.0 / atlasTextureSize;

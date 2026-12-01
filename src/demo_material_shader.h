@@ -143,25 +143,25 @@ inline DemoMaterialUniforms makeDemoMaterialUniforms(const DemoMaterialInputs& i
     const float darkRollOff = input.material == DemoMaterial::RegularMedium ? 0.65f : 0.4f;
     result.luminanceRollOff = input.dark ? darkRollOff : 0.0f;
     if (input.tintAdjustment < 0.0f) {
-        // Move the face toward Glasmio Clear without changing the lens or OEM tint.
-        const float clear = -input.tintAdjustment;
-        result.nativeAtlasRadii[0] = std::lerp(5.0f, 0.75f, clear) * point;
-        for (auto& weight : result.nativeAtlasFillWeights) {
-            weight *= 1.0f - clear;
+        // Match Glasmio's Regular glass diffusion curve toward Clear.
+        const float clear = std::min(-input.tintAdjustment, 1.0f);
+        const float lower = 1.0f - clear;
+        const float minMaxScale = std::lerp(0.75f, 1.0f, lower);
+        result.nativeAtlasFillWeights[0] *= minMaxScale;
+        result.nativeAtlasFillWeights[1] *= minMaxScale;
+        result.nativeAtlasFillWeights[2] *= lower;
+        result.faceFill[3] *= lower;
+        if (result.luminanceRollOff > 0.0f) {
+            const float clearRollOff = darkRollOff > 0.5f ? 0.55f : 0.4f;
+            result.luminanceRollOff = std::lerp(clearRollOff, darkRollOff, lower);
         }
-        result.face[0] = std::lerp(result.face[0], 1.06f, clear);
-        result.face[1] = std::lerp(result.face[1], 0.125f, clear);
-        result.face[2] = std::lerp(result.face[2], 1.08f, clear);
-        result.faceFill[3] *= 1.0f - clear;
-        result.luminanceRollOff *= 1.0f - clear;
     } else if (input.tintAdjustment > 0.0f) {
-        const float tinted = input.tintAdjustment;
-        const float frost = std::lerp(faceFrost, 1.0f, tinted);
-        result.nativeAtlasBlurParameters[1] = frost;
-        result.nativeAtlasBlurParameters[2] = frost;
+        // Match Glasmio's Regular glass diffusion curve toward Tinted.
+        const float tinted = std::min(input.tintAdjustment, 1.0f);
+        result.nativeAtlasFillWeights[2] = std::lerp(0.5f, 1.0f, tinted);
         result.faceFill = input.dark
-            ? std::array{0.0f, 0.0f, 0.0f, 0.24f * tinted}
-            : std::array{1.0f, 1.0f, 1.0f, std::lerp(0.2f, 0.42f, tinted)};
+            ? std::array{0.125f, 0.125f, 0.125f, 0.5f * tinted}
+            : std::array{1.0f, 1.0f, 1.0f, std::lerp(0.2f, 0.5f, tinted)};
     }
     for (std::size_t row = 0; row < result.tintRows.size(); ++row) {
         result.tintRows[row][row] = 1.0f;

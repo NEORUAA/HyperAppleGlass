@@ -73,8 +73,7 @@ constexpr std::array<std::string_view, 6> kShadeBackdropNodes{
     kCombinedShadeContainer, kControlCenterContainer, kNotificationContainer,
     "ControlCenterWindowViewImpl", "ShadeBackgroundView", "BlurProviderView",
 };
-constexpr float kDefaultBackdropRadiusScale = 0.45f;
-constexpr float kBackdropRadiusScaleRange = 0.35f;
+constexpr float kBackdropRadiusScale = 0.45f;
 
 std::atomic<bool> active;
 void* originalMake;
@@ -90,7 +89,6 @@ bool diagnostics;
 bool shadeMaterialsEnabled;
 bool discoverWindowBackdrops;
 float tintAdjustment;
-float backdropRadiusScale;
 
 enum class WindowBackdrop { Unregistered, Registered, Blurred };
 
@@ -349,7 +347,7 @@ bool setBackgroundBlurRadius(void* node, int radius) {
         if (shade || window != WindowBackdrop::Unregistered) {
             char value[PROP_VALUE_MAX]{};
             if (debugMaterialOverride(value) != "oem") {
-                const int adjusted = std::max(1, static_cast<int>(std::lround(radius * backdropRadiusScale)));
+                const int adjusted = std::max(1, static_cast<int>(std::lround(radius * kBackdropRadiusScale)));
                 static std::atomic<unsigned> reports;
                 if (diagnostics && (radius >= 120 || reports.fetch_add(1, std::memory_order_relaxed) < 24)) {
                     const auto label = shade ? name : demoHwui.shade.renderNodeName(node);
@@ -844,7 +842,6 @@ InstallResult installGlassMaterial(std::uint32_t clarity, GlassHookBackend backe
     diagnostics = glassDiagnosticsEnabled();
     javaVm = vm;
     tintAdjustment = glassTintAdjustment(clarity);
-    backdropRadiusScale = kDefaultBackdropRadiusScale + kBackdropRadiusScaleRange * tintAdjustment;
     char density[PROP_VALUE_MAX]{};
     if (property("persist.sys.sf.lcd_density", density).empty()) {
         property("ro.sf.lcd_density", density);
