@@ -412,14 +412,33 @@ const DemoShaderRef& backdropAtlasShader(const DemoBackdrop& backdrop, const Ima
         std::int64_t pixels = 0;
         std::uint64_t lastUse = 0;
     };
+    struct SharedEntry {
+        Key key{};
+        PixelSize baseSize{};
+        int requestedLod = 0;
+        int firstSampledMip = 1;
+        float sx = 0.0f;
+        float sy = 0.0f;
+        float guard = 0.0f;
+        float lastLevel = 0.0f;
+        float mipRow = 0.0f;
+        DemoShaderRef shader;
+        std::uint64_t lastUse = 0;
+    };
     struct Cache {
         // A full shade contains more than two independent panes. Bound texture
         // retention by area as well as the number of cached pane geometries.
         std::array<Entry, 24> entries;
+        std::array<SharedEntry, 2> shared;
         std::int64_t pixels = 0;
         std::uint64_t clock = 0;
+        Key lastImageKey{};
+        Tile lastTile{};
+        int tilesOnLastImage = 0;
+        bool multiTileActive = false;
     };
     constexpr std::int64_t kAtlasPixelBudget = 1536 * 1024;
+    constexpr std::int64_t kMaxSharedAtlasPixels = 1536 * 1024;
     thread_local Cache cache;
     const Key key{
         backdrop.context, backdrop.image, outputInfo.colorSpace,
@@ -427,6 +446,16 @@ const DemoShaderRef& backdropAtlasShader(const DemoBackdrop& backdrop, const Ima
     };
     const Tile tile{backdrop.source, inputs.width, inputs.height, inputs.density, inputs.captureScale,
                     inputs.material};
+    if (key != cache.lastImageKey) {
+        cache.multiTileActive = cache.tilesOnLastImage >= 2;
+        cache.lastImageKey = key;
+        cache.lastTile = tile;
+        cache.tilesOnLastImage = 1;
+    } else if (tile != cache.lastTile) {
+        ++cache.tilesOnLastImage;
+        cache.lastTile = tile;
+    }
+
     const auto reuse = [&](Entry& entry) -> const DemoShaderRef& {
         inputs.captureOrigin = entry.origin;
         inputs.atlasBaseSize = entry.geometry.baseSize.floats();
@@ -442,6 +471,89 @@ const DemoShaderRef& backdropAtlasShader(const DemoBackdrop& backdrop, const Ima
                 return reuse(entry);
             }
             sameSource = true;
+        }
+    }
+
+    const float scale = inputs.captureScale;
+    const float pointScale = scale * inputs.density;
+    const int requestedLod = static_cast<int>(std::ceil(demoMaterialLod(8.0f * pointScale)));
+    const float minimumBlur = inputs.material == DemoMaterial::RegularMedium
+        ? std::min(kRegularMediumFaceFrost, 0.5f) : 0.0f;
+    const int firstSampledMip = std::max(1, static_cast<int>(std::floor(
+        demoMaterialLod(5.0f * pointScale * minimumBlur) - 0.01f)));
+    const float support = 4.5f * (std::exp2(static_cast<float>(requestedLod)) - 1.0f);
+    const float padding = support + demoMaterialOuterAmountDp(demoMaterialExtentDp(inputs)) * pointScale;
+    const float sx = inputs.width * scale / backdrop.source.width();
+    const float sy = inputs.height * scale / backdrop.source.height();
+    const auto sameScale = [](float a, float b) {
+        return std::abs(a - b) <= 1e-4f * std::max(1.0f, std::abs(a));
+    };
+    const auto fitsShared = [&](float sharedGuard, float sharedSx, float sharedSy, PixelSize sharedBase,
+                                std::array<float, 2>& originOut) {
+        const float ox = sharedGuard + backdrop.source.left * sharedSx;
+        const float oy = sharedGuard + backdrop.source.top * sharedSy;
+        if (ox < padding - 0.5f || oy < padding - 0.5f ||
+            ox + inputs.width * scale + padding > static_cast<float>(sharedBase.width) + 0.5f ||
+            oy + inputs.height * scale + padding > static_cast<float>(sharedBase.height) + 0.5f) {
+            return false;
+        }
+        originOut = {ox, oy};
+        return true;
+    };
+
+    // Fast hit against a shared full-backdrop atlas built at the exact (sx, sy) grid and format.
+    for (auto& shared : cache.shared) {
+        std::array<float, 2> origin{};
+        if (shared.shader && shared.key == key && shared.requestedLod == requestedLod &&
+            shared.firstSampledMip == firstSampledMip && sameScale(sx, shared.sx) &&
+            sameScale(sy, shared.sy) &&
+            fitsShared(shared.guard, shared.sx, shared.sy, shared.baseSize, origin)) {
+            inputs.captureOrigin = origin;
+            inputs.atlasBaseSize = shared.baseSize.floats();
+            inputs.atlasLastLevel = shared.lastLevel;
+            inputs.atlasMipRow = shared.mipRow;
+            shared.lastUse = ++cache.clock;
+            return shared.shader;
+        }
+    }
+
+    // When multiple distinct tiles sample the same backdrop image at matching (sx, sy),
+    // build ONE full-backdrop atlas at exact (sx, sy) and exact color format/sampling order.
+    if (sameSource || cache.multiTileActive) {
+        const int imgW = demoImageWidth(backdrop.image);
+        const int imgH = demoImageHeight(backdrop.image);
+        if (imgW > 0 && imgH > 0) {
+            const float sharedGuard = std::ceil(std::max(padding, support + 56.0f * pointScale));
+            const PixelSize sharedBase{
+                static_cast<int>(std::ceil(static_cast<float>(imgW) * sx + sharedGuard * 2.0f)),
+                static_cast<int>(std::ceil(static_cast<float>(imgH) * sy + sharedGuard * 2.0f)),
+            };
+            const bool hasMips = requestedLod > 0 && (sharedBase.width > 1 || sharedBase.height > 1);
+            const bool row = sharedBase.width >= sharedBase.height;
+            const PixelSize sharedAtlasSize{
+                sharedBase.width + (hasMips && !row ? std::max(sharedBase.width >> firstSampledMip, 1) : 0),
+                sharedBase.height + (hasMips && row ? std::max(sharedBase.height >> firstSampledMip, 1) : 0),
+            };
+            const std::int64_t sharedPixels =
+                std::int64_t(sharedAtlasSize.width) * std::int64_t(sharedAtlasSize.height);
+            std::array<float, 2> origin{};
+            if (sharedBase.valid() && sharedAtlasSize.valid() &&
+                sharedPixels > 0 && sharedPixels <= kMaxSharedAtlasPixels &&
+                fitsShared(sharedGuard, sx, sy, sharedBase, origin)) {
+                const AtlasGeometry sharedGeom{
+                    sharedBase, requestedLod, firstSampledMip, {sx, sy, sharedGuard, sharedGuard}};
+                inputs.atlasBaseSize = sharedBase.floats();
+                if (const auto atlas = makeAtlas(backdrop, outputInfo, inputs, managed, sharedGeom)) {
+                    if (auto shader = imageShader(atlas.object)) {
+                        auto& slot = *std::min_element(cache.shared.begin(), cache.shared.end(),
+                            [](const SharedEntry& a, const SharedEntry& b) { return a.lastUse < b.lastUse; });
+                        slot = {key, sharedBase, requestedLod, firstSampledMip, sx, sy, sharedGuard,
+                                inputs.atlasLastLevel, inputs.atlasMipRow, std::move(shader), ++cache.clock};
+                        inputs.captureOrigin = origin;
+                        return slot.shader;
+                    }
+                }
+            }
         }
     }
 
@@ -560,6 +672,7 @@ bool renderDemoGlass(void* canvas, const DemoBackdrop& backdrop, const DemoRect&
         return false;
     }
     inputs.captureScale = demoMaterialCaptureScale(inputs.material);
+    inputs.outputOrigin = {destination.left, destination.top};
     DemoShaderRef temporaryAtlas;
     const auto& child = backdropAtlasShader(backdrop, outputInfo, inputs, managed, temporaryAtlas);
     if (!child) {
@@ -597,8 +710,9 @@ bool renderDemoGlass(void* canvas, const DemoBackdrop& backdrop, const DemoRect&
     }
     const auto uniformData = std::as_bytes(std::span(&uniforms, 1)).first(
         sizeof(uniforms.material) + parameterCount * sizeof(float));
-    const auto matrix = affine(1.0f, 1.0f, destination.left, destination.top);
-    auto shader = runtimeShader(complete, uniformData, std::span(children).first(childCount), &matrix);
+    // Pass destination origin via nativeOutputOrigin uniform so localMatrix stays null
+    // and Skia does not split GrProgramDesc on GrMatrixEffect between (0,0) and offset tiles.
+    auto shader = runtimeShader(complete, uniformData, std::span(children).first(childCount), nullptr);
     if (!shader) {
         return false;
     }

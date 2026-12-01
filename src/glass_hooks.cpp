@@ -38,6 +38,7 @@ constexpr std::size_t kAlternativeDestinationFlag = 0x15f;
 constexpr std::size_t kContainerRawSnapshot = 0x3d0;
 constexpr std::size_t kContainerMask = 0x3d8;
 constexpr std::size_t kContainerExtend = 0x51c;
+constexpr std::size_t kContainerMaterial = 0x560;
 constexpr std::size_t kExtendX = 8;
 constexpr std::size_t kExtendY = 12;
 constexpr std::size_t kExtendScale = 16;
@@ -239,12 +240,24 @@ DisplayConfiguration displayConfiguration() {
     using Clock = std::chrono::steady_clock;
     thread_local DisplayConfiguration configuration = defaultConfiguration;
     thread_local Clock::time_point expires = Clock::time_point::min();
-    const auto now = Clock::now();
-    if (now >= expires) {
-        loadJavaConfiguration(configuration);
-        expires = now + std::chrono::seconds(2);
+    thread_local std::uint32_t calls = 0;
+    if (expires == Clock::time_point::min() || (++calls & 31u) == 0u) {
+        const auto now = Clock::now();
+        if (now >= expires) {
+            loadJavaConfiguration(configuration);
+            expires = now + std::chrono::seconds(2);
+        }
     }
     return configuration;
+}
+
+enum class ReplayMaterial { Unsupported, Null, Self, Owner, Container };
+
+ReplayMaterial replayMaterial(const void* material, const void* self, const void* owner) {
+    if (!material) return ReplayMaterial::Null;
+    if (material == self) return ReplayMaterial::Self;
+    if (material == owner) return ReplayMaterial::Owner;
+    return ReplayMaterial::Unsupported;
 }
 
 struct Capture {
@@ -254,10 +267,17 @@ struct Capture {
     std::uint32_t processedId = 0;
     void* context = nullptr;
     DemoImageRef backdrop;
+    float scale = 0.0f;
+    ReplayMaterial replay = ReplayMaterial::Unsupported;
+    // Compared only against the live owning slot. Never converted back to a pointer.
+    std::uintptr_t materialIdentity = 0;
+    std::uintptr_t containerIdentity = 0;
+
+    bool bypassed() const { return replay != ReplayMaterial::Unsupported; }
 };
 
 struct Captures {
-    std::array<Capture, 32> entries;
+    std::array<Capture, 64> entries;
     std::size_t next = 0;
 
     Capture* find(const void* material) {
@@ -269,21 +289,19 @@ struct Captures {
         return nullptr;
     }
 
-    void put(Capture capture) {
-        auto* entry = find(capture.material);
-        if (!entry) {
-            for (auto& candidate : entries) {
-                if (!candidate.material) {
-                    entry = &candidate;
-                    break;
-                }
-            }
+    Capture* writableSlot(const void* material) {
+        if (auto* entry = find(material)) return entry;
+        for (auto& entry : entries) {
+            if (!entry.material) return &entry;
         }
-        if (!entry) {
-            entry = &entries[next];
+        // Only optional raw-image caches may be evicted. A deferred make is
+        // still responsible for a future OEM fallback.
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            auto& entry = entries[next];
             next = (next + 1) % entries.size();
+            if (!entry.bypassed()) return &entry;
         }
-        *entry = std::move(capture);
+        return nullptr;
     }
 
     void clear(const void* material) {
@@ -352,6 +370,12 @@ const void* materialContainerOwner(const void* state) {
     return ref ? read<void*>(ref, kOwner) : nullptr;
 }
 
+void* liveContainerState(const void* owner) {
+    const auto* state = owner ? read<void*>(owner, kOwnerState) : nullptr;
+    const auto* containerOwner = state ? materialContainerOwner(state) : nullptr;
+    return containerOwner ? read<void*>(containerOwner, kOwnerState) : nullptr;
+}
+
 DemoMaterial selectMaterial(const void* containerOwner) {
     if ((!shadeMaterialsEnabled && !discoverWindowBackdrops) || !containerOwner) {
         return DemoMaterial::GlassButton;
@@ -406,6 +430,39 @@ const Capture* matchingCapture(const void* self, const void* owner, const void* 
         matchesImage(processed, capture->processed, capture->processedId) ? capture : nullptr;
 }
 
+bool canBypassBackgroundMake(const void* owner);
+
+using MakeBackground = void (*)(void*, void*, void**, float, void*);
+
+void finishDeferredMake(void* self, void* context) {
+    auto* capture = captures.find(self);
+    if (!capture || !capture->bypassed()) return;
+    if (!context) return;
+    auto deferred = std::exchange(*capture, {});
+    auto* owner = read<void*>(self, kOwner);
+    if (owner != deferred.owner || context != deferred.context) return;
+    void* material = nullptr;
+    if (deferred.replay == ReplayMaterial::Container) {
+        const auto* container = liveContainerState(owner);
+        if (!container || reinterpret_cast<std::uintptr_t>(container) != deferred.containerIdentity) return;
+        // makeElementMaterial borrows its MiMaterial* from this owning sp and
+        // takes its input image from the same container state on the render thread.
+        material = read<void*>(container, kContainerMaterial);
+        void* raw = read<void*>(container, kContainerRawSnapshot);
+        if (!material || !raw) return;
+        if (reinterpret_cast<std::uintptr_t>(material) != deferred.materialIdentity || raw != deferred.backdrop.object) {
+            // This is a new generation. Rebuild the live pair, never the old
+            // image with the replacement material. The native caller uses 0 scale.
+            deferred.backdrop = retainImage(raw);
+        }
+    } else {
+        if (deferred.replay == ReplayMaterial::Self) material = self;
+        if (deferred.replay == ReplayMaterial::Owner) material = owner;
+    }
+    reinterpret_cast<MakeBackground>(originalMake)(self, context, &deferred.backdrop.object,
+                                                   deferred.scale, material);
+}
+
 // The incoming sk_sp belongs to the OEM caller. Keep its own immutable image
 // reference across OEM composition and forward the same indirect argument.
 void onMake(void* self, void* context, void** backdrop, float scale, void* material) {
@@ -417,6 +474,65 @@ void onMake(void* self, void* context, void** backdrop, float scale, void* mater
     const auto type = read<std::uint32_t>(self, kMaterialType);
     const bool glass = type == kGlassMaterial || type == kCustomGlassMaterial;
     auto image = glass && backdrop && context ? retainImage(*backdrop) : DemoImageRef{};
+    if (type == kGlassMaterial && context && demoHwui.recordingContextOffset != 0) {
+        const auto* owner = read<void*>(self, kOwner);
+        auto replay = replayMaterial(material, self, owner);
+        const auto* pending = image ? nullptr : captures.find(self);
+        const void* container = nullptr;
+        if (replay == ReplayMaterial::Unsupported && scale == 0.0f) {
+            container = liveContainerState(owner);
+            if (container && material == read<void*>(container, kContainerMaterial)) {
+                const auto* raw = read<void*>(container, kContainerRawSnapshot);
+                // A null input can reuse only the exact raw and material pair
+                // from the preceding make on this same live container.
+                if (image ? image.object == raw :
+                    pending && pending->replay == ReplayMaterial::Container &&
+                    pending->containerIdentity == reinterpret_cast<std::uintptr_t>(container) &&
+                    pending->materialIdentity == reinterpret_cast<std::uintptr_t>(material) &&
+                    pending->backdrop.object == raw) {
+                    replay = ReplayMaterial::Container;
+                }
+            }
+        }
+        const bool eligible = replay != ReplayMaterial::Unsupported && canBypassBackgroundMake(owner);
+        auto* slot = eligible && image ? captures.writableSlot(self) : nullptr;
+        if (diagnostics && image) {
+            const auto* node = owner ? read<void*>(owner, kOwnerRenderNode) : nullptr;
+            const auto name = demoHwui.shade.renderNodeName(node);
+            const bool notification = name == "NotificationBackgroundView";
+            static std::array<std::array<std::atomic<unsigned>, 5>, 2> reports{};
+            if (shouldReport(reports[notification][static_cast<unsigned>(replay)])) {
+                constexpr std::array names{"other", "null", "self", "owner", "container-slot"};
+                __android_log_print(ANDROID_LOG_INFO, kLogTag, "MiGlass make owner=%.*s material=%s bypass=%d",
+                                    static_cast<int>(name.size()), name.empty() ? "" : name.data(),
+                                    names[static_cast<unsigned>(replay)], slot != nullptr);
+            }
+        }
+        if (eligible) {
+            if (slot) {
+                // Preserve any already-published OEM fallback if the container
+                // goes away before a fresh draw. A successful replacement does not use it.
+                Capture entry;
+                entry.material = self;
+                entry.owner = owner;
+                entry.context = context;
+                entry.backdrop = std::move(image);
+                entry.scale = scale;
+                entry.replay = replay;
+                entry.materialIdentity = reinterpret_cast<std::uintptr_t>(material);
+                entry.containerIdentity = reinterpret_cast<std::uintptr_t>(container);
+                *slot = std::move(entry);
+                return;
+            }
+            if (pending && pending->replay == replay && pending->owner == owner &&
+                pending->context == context && pending->scale == scale && pending->backdrop) {
+                return;
+            }
+        }
+        // A null fresh snapshot asks the OEM to reuse its last blur. Prepare
+        // that pending generation before forwarding a changed make request.
+        if (!image) finishDeferredMake(self, context);
+    }
     reinterpret_cast<Original>(originalMake)(self, context, backdrop, scale, material);
     if (!glass) {
         return;
@@ -449,7 +565,7 @@ void onMake(void* self, void* context, void** backdrop, float scale, void* mater
     entry.processedId = read<std::uint32_t>(processed, kDemoImageUniqueIdOffset);
     entry.context = context;
     entry.backdrop = std::move(image);
-    captures.put(std::move(entry));
+    if (auto* slot = captures.writableSlot(self)) *slot = std::move(entry);
 }
 
 void onClear(void* self) {
@@ -605,6 +721,57 @@ float materialAlpha(const void* parameters, std::uint8_t alpha) {
     return opacity * (alpha / 255.0f);
 }
 
+bool canBypassBackgroundMake(const void* owner) {
+    if (!owner) {
+        return false;
+    }
+    char propertyValue[PROP_VALUE_MAX]{};
+    if (debugMaterialOverride(propertyValue) == "oem") {
+        return false;
+    }
+    const auto* state = read<void*>(owner, kOwnerState);
+    const auto* node = read<void*>(owner, kOwnerRenderNode);
+    if (!state || !node) {
+        return false;
+    }
+    const auto* parameters = static_cast<const std::byte*>(state) + kGlassParameters;
+    if (!materialHasOptics(parameters, GlassPath::Background)) {
+        return false;
+    }
+    const auto* containerOwner = materialContainerOwner(state);
+    const auto* container = containerOwner ? read<void*>(containerOwner, kOwnerState) : nullptr;
+    if (!container) {
+        return false;
+    }
+    const bool alternative = read<std::uint8_t>(state, kAlternativeDestinationFlag) != 0;
+    const auto internal = read<DemoRect>(state, alternative ? kAlternativeDestination : 0);
+    const auto source = read<DemoRect>(state, kSource);
+    const auto* extend = static_cast<const std::byte*>(container) + kContainerExtend;
+    const float extScale = read<float>(extend, kExtendScale);
+    if (!validRect(internal) || !validRect(source) || !std::isfinite(extScale) || extScale <= 0.0f) {
+        return false;
+    }
+    OutlineShape outline;
+    if (!readOutline(node, outline) ||
+        !std::ranges::all_of(outline.radii, [](float r) { return std::isfinite(r) && r >= 0.0f; })) {
+        return false;
+    }
+    auto drawn = (read<std::uint8_t>(state, kUseOutlineClip) & 0x20) != 0
+        ? outline.bounds : read<DemoRect>(parameters, kClipBounds);
+    if (!validRect(drawn) || drawn.width() * drawn.height() <= 1.0f) {
+        drawn = internal;
+    }
+    if (!validRect(drawn) || drawn.width() > 8192.0f || drawn.height() > 8192.0f) {
+        return false;
+    }
+    const auto background = backgroundRect(source, internal, extend, extScale);
+    if (!validRect(mapRect(drawn, internal, background))) {
+        return false;
+    }
+    const auto config = displayConfiguration();
+    return std::isfinite(config.density) && config.density >= 0.125f && config.density <= 16.0f;
+}
+
 bool drawGlass(void* self, void* canvas, std::uint8_t alpha) {
     if (!canvas || read<std::uint32_t>(self, kMaterialType) != kGlassMaterial) {
         return false;
@@ -616,7 +783,9 @@ bool drawGlass(void* self, void* canvas, std::uint8_t alpha) {
     }
     const auto* owner = read<void*>(self, kOwner);
     const auto* processed = read<void*>(self, kSnapshot);
-    if (!owner || !processed || !read<void*>(self, kSecondSnapshot)) {
+    const auto* existing = captures.find(self);
+    const bool bypassed = existing && existing->bypassed() && existing->owner == owner && existing->backdrop;
+    if (!owner || (!bypassed && (!processed || !read<void*>(self, kSecondSnapshot)))) {
         static std::atomic<unsigned> reports;
         if (shouldReport(reports)) {
             __android_log_write(ANDROID_LOG_INFO, kLogTag, "MiGlass draw missing native images");
@@ -641,7 +810,13 @@ bool drawGlass(void* self, void* canvas, std::uint8_t alpha) {
         }
         return false;
     }
-    const auto* capture = matchingCapture(self, owner, processed);
+    if (bypassed && existing->replay == ReplayMaterial::Container &&
+        (reinterpret_cast<std::uintptr_t>(container) != existing->containerIdentity ||
+         reinterpret_cast<std::uintptr_t>(read<void*>(container, kContainerMaterial)) != existing->materialIdentity ||
+         read<void*>(container, kContainerRawSnapshot) != existing->backdrop.object)) {
+        return false;
+    }
+    const auto* capture = bypassed ? existing : matchingCapture(self, owner, processed);
     const bool captured = capture != nullptr;
     auto fallback = captured || !demoHwui.recordingContextOffset ? DemoImageRef{}
         : retainImage(read<void*>(container, kContainerRawSnapshot));
@@ -738,6 +913,9 @@ bool drawGlass(void* self, void* canvas, std::uint8_t alpha) {
 bool onDraw(void* self, void* canvas, std::uint8_t alpha) {
     if (active.load(std::memory_order_acquire) && drawGlass(self, canvas, alpha)) {
         return true;
+    }
+    if (const auto* entry = captures.find(self); entry && entry->bypassed()) {
+        finishDeferredMake(self, canvas && demoHwui.recordingContextOffset ? recordingContext(canvas) : nullptr);
     }
     return reinterpret_cast<bool (*)(void*, void*, std::uint8_t)>(originalDraw)(self, canvas, alpha);
 }
