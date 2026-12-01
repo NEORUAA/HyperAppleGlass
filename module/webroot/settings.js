@@ -96,10 +96,12 @@ function parseConfig(content, allowClarity = false) {
       config[key].push(value);
     } else if (allowClarity && key === "clarity") {
       const clarity = Number(value);
-      if (config.clarity !== undefined || !/^(?:100|[1-9]?\d)$/.test(value) || materialClarity(clarity) !== clarity) {
+      if (config.clarity !== undefined || value.length > 16 ||
+          !/^(?:100(?:\.0+)?|(?:\d|[1-9]\d)(?:\.\d+)?)$/.test(value) ||
+          !Number.isFinite(clarity) || clarity > 100) {
         throw new Error("Invalid material setting");
       }
-      config.clarity = clarity;
+      config.clarity = materialClarity(clarity);
     } else {
       throw new Error("Invalid scope configuration");
     }
@@ -272,11 +274,11 @@ mv -fT "$temp" "$config"
       await writeClarity(clarity, savedRevision);
     }
     if (scopeSaved && clarity !== null) {
-      showStatus("应用范围和通透度已保存。重启设备后全部生效。");
+      showStatus("应用范围和通透度已保存。通透度将在下一次重绘生效，应用范围需重启设备后全部生效。");
     } else if (scopeSaved) {
       showStatus("已保存。普通应用在进程重启后生效，HyOS 应用需重启设备。");
     } else {
-      showStatus("通透度已保存。重启相关应用或设备后生效。");
+      showStatus("通透度已保存，将在下一次重绘生效。");
     }
   } catch (error) {
     console.error(error);
@@ -458,7 +460,9 @@ const settingsHome = byId("settings-home");
 const glassPage = byId("glass-page");
 const openGlassPage = byId("open-glass-page");
 const glassClarity = byId("glass-clarity");
+const glassPreview = byId("glass-preview");
 const glassScroller = byId("glass-preview-scroller");
+const glassControls = glassPreview.querySelector(".glass-preview-controls");
 const firstGlassDetail = byId("glass-preview-first-detail");
 const glassPrimaryBlur = byId("glass-primary-blur");
 const glassFillBlend = byId("glass-fill-blend");
@@ -474,6 +478,14 @@ const glassSave = byId("glass-save");
 const glassStatus = byId("glass-status");
 const glassRoute = "#glass";
 const glassDarkScheme = matchMedia("(prefers-color-scheme: dark)");
+const webglGlassPreview = typeof window.createWebGLGlassPreview === "function"
+  ? window.createWebGLGlassPreview({
+      preview: glassPreview,
+      scroller: glassScroller,
+      controls: glassControls,
+      darkQuery: glassDarkScheme,
+    })
+  : null;
 let savedClarity = defaultClarity;
 let clarityLoaded = false;
 let clarityBusy = false;
@@ -482,8 +494,14 @@ let previewClarity;
 let previewPositioned = false;
 let homeScroll = 0;
 
+const clarityDetentThreshold = 2;
+
 function materialClarity(value) {
-  return Math.round(value / 5) * 5;
+  return Math.round(Math.min(100, Math.max(0, value)) * 100) / 100;
+}
+
+function snapClarityDetent(value) {
+  return Math.abs(value - defaultClarity) < clarityDetentThreshold ? defaultClarity : value;
 }
 
 function showGlassStatus(message, isError = false) {
@@ -504,25 +522,22 @@ function glassColorMatrix(saturation, luminanceScale, bias) {
 function updateGlassFilters(value) {
   const regular = Math.min(value, 50) / 50;
   const tinted = Math.max(value - 50, 0) / 50;
-  const blur = 0.75 + 4.25 * regular;
-  const lightCoat = 0.2 * regular + 0.22 * tinted;
-  const darkCoat = 0.24 * tinted;
-  const lightLumaRange = 0.955 - 0.325 * regular;
+  const lightCoat = 0.2 * regular + 0.3 * tinted;
+  const darkCoat = 0.5 * tinted;
 
-  // Screen-aligned fill uses Glasmio's darken/lighten pass followed by a normal blend.
-  const soften = 0.5 * regular;
-  const minMax = 0.9 * regular;
-  // Native Regular adds frost through the fill at this size. The tinted end also frosts the primary sample.
-  glassPrimaryBlur.setAttribute("stdDeviation", 0.75 * (1 - regular) + 5 * tinted);
+  // Screen-aligned fill uses Glasmio's Regular diffusion pass followed by a normal blend.
+  const soften = 0.5 * regular + 0.5 * tinted;
+  const minMax = 0.9 * (0.75 + 0.25 * regular);
+  glassPrimaryBlur.setAttribute("stdDeviation", 5);
   glassBlendWeights.setAttribute("k2", (1 - minMax) * (1 - soften));
   glassBlendWeights.setAttribute("k3", minMax * (1 - soften));
   glassFillWeight.setAttribute("k3", soften);
 
-  // Glasmio's small Navigation Glass face, from Clear to Regular.
+  // Glasmio's Regular Navigation Glass face.
   glassLightTone.setAttribute("values", glassColorMatrix(
-    (1.06 + 0.14 * regular) * (1 - lightCoat),
-    lightLumaRange * (1 - lightCoat),
-    (0.125 + 0.275 * regular) * (1 - lightCoat) + lightCoat,
+    1.2 * (1 - lightCoat),
+    0.63 * (1 - lightCoat),
+    0.4 * (1 - lightCoat) + lightCoat,
   ));
 
   // The dark face is RGB * gain(Y) + offset(Y), with Glasmio's highlight roll-off.
@@ -531,27 +546,25 @@ function updateGlassFilters(value) {
   const offsets = [];
   for (let step = 0; step <= 16; step++) {
     const luma = step / 16;
-    const compression = 0.4 * regular * luma;
+    const compression = 0.4 * luma;
     const gain = 1 - compression;
-    const chroma = (1.06 + 0.24 * regular) * (1 + 0.3 * compression);
+    const chroma = 1.3 * (1 + 0.3 * compression);
     gains.push((gain * chroma / 1.3).toFixed(6));
-    offsets.push((0.375 + gain * (0.955 + 0.045 * regular - chroma) * luma).toFixed(6));
+    offsets.push((0.375 + gain * (1 - chroma) * luma).toFixed(6));
   }
   glassDarkGain.setAttribute("tableValues", gains.join(" "));
   glassDarkOffset.setAttribute("tableValues", offsets.join(" "));
   glassDarkTone.setAttribute("k2", 1.3 * (1 - darkCoat));
   glassDarkTone.setAttribute("k3", 1 - darkCoat);
-  glassDarkTone.setAttribute("k4", -0.25 * (1 - darkCoat));
+  glassDarkTone.setAttribute("k4", -0.25 * (1 - darkCoat) + 0.125 * darkCoat);
 
-  // Navigation Glass's vibrant highlight matrices interpolate between the same endpoints.
-  glassEdgeTone.setAttribute("values", glassColorMatrix(
-    1.3333 - 0.1568 * regular, 1.2666 - 0.3548 * regular, 0.2 - 0.0529 * regular,
-  ));
-  glassPage.style.setProperty("--glass-preview-blur", `${blur}px`);
+  // Navigation Glass's vibrant highlight matrix.
+  glassEdgeTone.setAttribute("values", glassColorMatrix(1.1765, 0.9118, 0.1471));
+  glassPage.style.setProperty("--glass-preview-blur", "5px");
   glassPage.style.setProperty("--glass-preview-fill", lightCoat);
   glassPage.style.setProperty("--glass-preview-dark-fill", darkCoat);
-  glassPage.style.setProperty("--glass-preview-inner-shadow", 0.06 * regular);
-  glassPage.style.setProperty("--glass-preview-outer-shadow", 0.04 * regular);
+  glassPage.style.setProperty("--glass-preview-inner-shadow", 0.06);
+  glassPage.style.setProperty("--glass-preview-outer-shadow", 0.04);
 }
 
 function updateGlassPreview() {
@@ -559,9 +572,10 @@ function updateGlassPreview() {
   if (previewClarity !== value) {
     previewClarity = value;
     glassPage.style.setProperty("--clarity", `${value}%`);
+    webglGlassPreview?.setClarity(value);
     updateGlassFilters(value);
     glassClarity.setAttribute("aria-valuetext",
-      value === 0 ? "最通透" : value === 100 ? "最浓色" : `${value}% 增色`);
+      value === 0 ? "最通透" : value === 100 ? "最浓色" : `${materialClarity(value)}% 增色`);
   }
   glassSave.disabled = !clarityLoaded || clarityBusy || materialClarity(value) === savedClarity;
 }
@@ -581,7 +595,7 @@ fi
 `);
     const text = raw.slice("value:".length);
     const valid = raw.startsWith("value:") && text.length <= 16 &&
-      /^[ \t\r\n]*\d+[ \t\r\n]*$/.test(text) && Number(text) <= 100;
+      /^[ \t\r\n]*\d+(?:\.\d+)?[ \t\r\n]*$/.test(text) && Number(text) <= 100;
     savedClarity = raw === "" ? defaultClarity : valid ? materialClarity(Number(text)) : null;
     if (clarityRevision === initialRevision) glassClarity.value = savedClarity ?? defaultClarity;
     glassSummary.textContent = savedClarity === null ? "" : `${savedClarity}%`;
@@ -615,6 +629,7 @@ function showGlassRoute() {
       const controls = glassPage.querySelector(".glass-preview-controls").getBoundingClientRect();
       glassScroller.scrollTop += detail.top - controls.top + Math.min(70, scroller.height * 0.2);
     }
+    webglGlassPreview?.refresh();
     loadClarity();
   } else {
     openGlassPage.focus({ preventScroll: true });
@@ -637,10 +652,40 @@ window.addEventListener("hashchange", showGlassRoute);
 window.addEventListener("popstate", showGlassRoute);
 
 glassClarity.addEventListener("input", () => {
+  const raw = glassClarity.valueAsNumber;
+  if (Number.isFinite(raw)) {
+    const snapped = snapClarityDetent(raw);
+    if (snapped !== raw) glassClarity.value = snapped;
+  }
   clarityRevision++;
   if (!clarityBusy && clarityLoaded) showGlassStatus("");
   updateGlassPreview();
   if (importedClarity) updateSaveControls();
+});
+
+glassClarity.addEventListener("keydown", event => {
+  const stepBy = {
+    ArrowLeft: -5,
+    ArrowDown: -5,
+    ArrowRight: 5,
+    ArrowUp: 5,
+    PageDown: -10,
+    PageUp: 10,
+  }[event.key];
+  let next;
+  if (stepBy !== undefined) {
+    next = materialClarity(glassClarity.valueAsNumber + stepBy);
+  } else if (event.key === "Home") {
+    next = 0;
+  } else if (event.key === "End") {
+    next = 100;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  if (next === glassClarity.valueAsNumber) return;
+  glassClarity.value = next;
+  glassClarity.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
 async function writeClarity(value, savedRevision) {
@@ -650,6 +695,7 @@ temp=$(mktemp "$config.XXXXXX")
 trap 'rm -f "$temp"' EXIT
 printf '%s\\n' '${value}' > "$temp"
 mv -fT "$temp" "$config"
+"\${config%/*}/clarity-shm" "\${config%/*}" '${value}'
 `);
   savedClarity = value;
   clarityLoaded = true;
@@ -658,12 +704,12 @@ mv -fT "$temp" "$config"
     importedClarity = false;
   }
   glassSummary.textContent = `${value}%`;
-  showGlassStatus(`已保存 ${value}%。重启相关应用或设备后生效。`);
+  showGlassStatus(`已保存 ${value}%，将在下一次重绘生效。`);
 }
 
 glassSave.addEventListener("click", async () => {
   const draft = glassClarity.valueAsNumber;
-  if (glassSave.disabled || !Number.isInteger(draft) || draft < 0 || draft > 100) return;
+  if (glassSave.disabled || !Number.isFinite(draft) || draft < 0 || draft > 100) return;
   const value = materialClarity(draft);
   const savedRevision = clarityRevision;
   clarityBusy = true;
@@ -686,7 +732,21 @@ function updateGlassFillAppearance() {
   glassFillBlend.setAttribute("mode", glassDarkScheme.matches ? "darken" : "lighten");
 }
 
+function enableEdgeToEdge() {
+  const bridge = window.ksu;
+  try {
+    if (typeof bridge?.enableEdgeToEdge === "function") {
+      bridge.enableEdgeToEdge(true);
+    } else if (typeof bridge?.enableInsets === "function") {
+      bridge.enableInsets(true);
+    }
+  } catch (error) {
+    console.warn("Failed to enable edge-to-edge mode:", error);
+  }
+}
+
 glassDarkScheme.addEventListener("change", updateGlassFillAppearance);
+enableEdgeToEdge();
 updateGlassFillAppearance();
 updateGlassPreview();
 showGlassRoute();

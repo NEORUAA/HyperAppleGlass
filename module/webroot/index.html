@@ -2,12 +2,14 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <title>Hyper Apple Glass</title>
+  <link rel="stylesheet" href="/internal/insets.css">
   <link rel="stylesheet" href="settings.css">
   <link rel="stylesheet" href="app-picker.css">
   <script src="app-picker.js" defer></script>
+  <script src="glass-preview.js" defer></script>
   <script src="settings.js" defer></script>
 </head>
 <body>
@@ -166,7 +168,7 @@
     </div>
     <section aria-label="调节通透度">
       <div class="group glass-clarity-controls">
-        <input id="glass-clarity" type="range" min="0" max="100" step="1" value="50"
+        <input id="glass-clarity" type="range" min="0" max="100" step="any" value="50"
           aria-label="玻璃通透度" aria-describedby="glass-clarity-help">
         <div class="glass-clarity-labels" aria-hidden="true">
           <span>通透</span><span>增色</span>

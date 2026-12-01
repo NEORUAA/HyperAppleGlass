@@ -72,8 +72,14 @@ target_compile_features(system_packages PRIVATE cxx_std_20)
 target_compile_options(system_packages PRIVATE -Wall -Wextra -Werror -mbranch-protection=standard)
 set_target_properties(system_packages PROPERTIES OUTPUT_NAME "system-packages")
 
+add_executable(clarity_shm "${src_dir}/clarity_shm_main.cpp")
+target_include_directories(clarity_shm PRIVATE "${src_dir}")
+target_compile_features(clarity_shm PRIVATE cxx_std_20)
+target_compile_options(clarity_shm PRIVATE -Wall -Wextra -Werror -mbranch-protection=standard)
+set_target_properties(clarity_shm PROPERTIES OUTPUT_NAME "clarity-shm")
+
 install(TARGETS hyperappleglass LIBRARY DESTINATION zygisk)
-install(TARGETS system_packages RUNTIME DESTINATION .)
+install(TARGETS system_packages clarity_shm RUNTIME DESTINATION .)
 install(FILES
     module/module.prop
     module/customize.sh

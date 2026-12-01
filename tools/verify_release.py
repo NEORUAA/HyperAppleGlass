@@ -41,7 +41,7 @@ def main():
     metadata = json.loads((root / "update.json").read_text(encoding="utf-8"))
     with ZipFile(archive) as package:
         properties = package.read("module.prop").decode("utf-8")
-        for path in ("zygisk/arm64-v8a.so", "system-packages"):
+        for path in ("zygisk/arm64-v8a.so", "system-packages", "clarity-shm"):
             verify_load_alignment(package, path)
     module = dict(line.split("=", 1) for line in properties.splitlines() if line)
     version = module["version"]

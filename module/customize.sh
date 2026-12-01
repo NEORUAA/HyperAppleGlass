@@ -3,6 +3,7 @@ if [ "$ARCH" != "arm64" ]; then
 fi
 
 set_perm "$MODPATH/system-packages" 0 0 0755 || abort "Could not set system-packages permissions."
+set_perm "$MODPATH/clarity-shm" 0 0 0755 || abort "Could not set clarity-shm permissions."
 
 # Preserve the active settings and their system package snapshot.
 for config_file in scope.conf system-packages.list clarity.conf; do
