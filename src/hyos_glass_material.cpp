@@ -86,7 +86,7 @@ struct Engine {
     const void* contextDarkMode = nullptr;
     const void* surfaceDarkMode = nullptr;
     const double* density = nullptr;
-    bool extendedBackdropArguments = false;
+    HyosBackdropAbi backdropAbi = HyosBackdropAbi::Compact;
     HyosAtlasApi atlas;
 };
 
@@ -224,7 +224,7 @@ int findEngine(dl_phdr_info* image, std::size_t, void* opaque) {
     result.contextDarkMode = profile.at(HyosSite::ContextDarkMode);
     result.surfaceDarkMode = profile.at(HyosSite::SurfaceDarkMode);
     result.density = profile.density;
-    result.extendedBackdropArguments = profile.hasExtendedBackdropArguments();
+    result.backdropAbi = profile.backdropAbi();
     result.atlas = resolveHyosAtlasApi(profile);
     if (!result.acquireQueryReturn || !result.materialQueryReturn || !result.sharedQueryReturn ||
         !result.downsampleSetPipelineReturn || !result.composeReturn || !result.layerAcquireReturn ||
@@ -782,10 +782,11 @@ void onQueryGlassCache(void* result, const void* filter, const void* context, co
     write(result, 4, std::uint32_t{1});
 }
 
-using TryGetGlassCache = bool (*)(void*, const void*, const CaptureBounds*, void*, bool*);
-
-bool onTryGetGlassCache(void* cache, const void* key, const CaptureBounds* bounds, void* result, bool* partial) {
-    const bool hit = nativeFunction<TryGetGlassCache>(originalTryGetGlassCache)(cache, key, bounds, result, partial);
+template<typename... Extra>
+bool onTryGetGlassCache(void* cache, const void* key, const CaptureBounds* bounds, void* result,
+                        bool* partial, Extra... extra) {
+    const bool hit = nativeFunction<decltype(&onTryGetGlassCache<Extra...>)>(originalTryGetGlassCache)(
+        cache, key, bounds, result, partial, extra...);
     if (!pendingRepairs || __builtin_return_address(0) != engine.sharedQueryReturn || partial) {
         return hit;
     }
@@ -1047,7 +1048,11 @@ void onComposeTextures(HyosSharedRef* result, const HyosSharedRef* primary, cons
     capture->density = density;
     capture->bounds = *rect;
     if (capture->atlas.layout.levelCount > 1 && capture->atlas.texture.object != result->object) {
-        if (engine.extendedBackdropArguments) {
+        if (engine.backdropAbi == HyosBackdropAbi::SharedTexture) {
+            using LeaseTexture = std::uint64_t (*)(void*, const HyosSharedRef*, int, bool);
+            capture->lease = nativeFunction<LeaseTexture>(engine.leaseTexture)(
+                capture->cache, &capture->atlas.texture, kCaptureLeaseFrames, true);
+        } else if (engine.backdropAbi == HyosBackdropAbi::Extended) {
             using LeaseTexture = std::uint64_t (*)(void*, const void*, int, bool);
             capture->lease = nativeFunction<LeaseTexture>(engine.leaseTexture)(
                 capture->cache, capture->atlas.texture.object, kCaptureLeaseFrames, true);
@@ -1230,6 +1235,7 @@ bool installResolvedEngine(GlassHookBackend backend, const void* interfaceAddres
         return false;
     }
 
+    const bool extended = engine.backdropAbi != HyosBackdropAbi::Compact;
     std::array hooks{
         InlineHook{engine.drawMaterial, reinterpret_cast<void*>(onDrawMaterial), &originalDrawMaterial},
         InlineHook{engine.render, reinterpret_cast<void*>(onRender), &originalRender},
@@ -1239,13 +1245,15 @@ bool installResolvedEngine(GlassHookBackend backend, const void* interfaceAddres
         InlineHook{engine.modernBindRefract, reinterpret_cast<void*>(onBindRefract<false>), &originalModernBindRefract},
         InlineHook{engine.emplace, reinterpret_cast<void*>(onEmplace), &originalEmplace},
         InlineHook{engine.setPipeline, reinterpret_cast<void*>(onSetPipeline), &originalSetPipeline},
-        InlineHook{engine.composeTextures, engine.extendedBackdropArguments
+        InlineHook{engine.composeTextures, extended
             ? reinterpret_cast<void*>(onComposeTextures<bool>)
             : reinterpret_cast<void*>(onComposeTextures<>), &originalComposeTextures},
-        InlineHook{engine.queryGlassCache, engine.extendedBackdropArguments
+        InlineHook{engine.queryGlassCache, extended
             ? reinterpret_cast<void*>(onQueryGlassCache<float>)
             : reinterpret_cast<void*>(onQueryGlassCache<>), &originalQueryGlassCache},
-        InlineHook{engine.tryGetGlassCache, reinterpret_cast<void*>(onTryGetGlassCache), &originalTryGetGlassCache},
+        InlineHook{engine.tryGetGlassCache, engine.backdropAbi == HyosBackdropAbi::SharedTexture
+            ? reinterpret_cast<void*>(onTryGetGlassCache<bool>)
+            : reinterpret_cast<void*>(onTryGetGlassCache<>), &originalTryGetGlassCache},
         InlineHook{engine.acquireGlass, reinterpret_cast<void*>(onAcquireGlass), &originalAcquireGlass},
     };
     if (std::ranges::any_of(hooks, [](const InlineHook& hook) { return !hook.target; })) {

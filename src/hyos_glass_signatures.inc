@@ -315,6 +315,12 @@ constexpr RelocatedWord kRelocations[]{
     {127, 127, Relocation::Branch, 5, 4},
     {106, 106, Relocation::Page, 4, 0},
     {107, 106, Relocation::PageOffset, 4, 1},
+    {15, 15, Relocation::Page, 6, 0},
+    {16, 15, Relocation::PageOffset, 6, 1},
+    {13, 13, Relocation::Branch, 5, 4},
+    {19, 19, Relocation::Branch, 5, 4},
+    {0, 0, Relocation::Page, 6, 0},
+    {2, 0, Relocation::PageOffset, 6, 8},
 };
 constexpr Signature kSignatures[]{
     {HyosSite::Render, 0x3600e068U, 0x0658b122602b27c3ULL, 21, 0, 32, 0, 3},
@@ -437,9 +443,43 @@ constexpr Signature kSignatures[]{
     {HyosSite::SharedQueryCaller, 0x9121c3e3U, 0xc3d756a75c460d4aULL, 4, 0, 20, 81, 1},
     {HyosSite::CreateOffscreenTarget, 0x9102e109U, 0x6f066fc4b9da9e83ULL, 17, 0, 128, 208, 12},
     {HyosSite::CreateCachedTarget, 0x394e83f8U, 0xb32c8a7b87141eb0ULL, 18, 0, 192, 220, 2},
+    {HyosSite::Render, 0x3600e068U, 0x65632d3f61cc5b13ULL, 21, 0, 32, 0, 3},
+    {HyosSite::RenderPassDraw, 0x9107c299U, 0x2b6d5fa0385ef6a9ULL, 11, 0, 24, 7, 0},
+    {HyosSite::RenderPassVulkanDraw, 0xf94ca019U, 0x6a0b49bf91d6c905ULL, 7, 0, 24, 222, 2},
+    {HyosSite::CreatePipelineHandle, 0x3942e048U, 0x9503e21a85243b8dULL, 5, 0, 26, 24, 1},
+    {HyosSite::PipelineHandleInit, 0xf9006669U, 0x659e0cce2028b257ULL, 16, 0, 20, 25, 3},
+    {HyosSite::DrawHyperMaterial, 0xf900d3e3U, 0x8f8774378d990c57ULL, 11, 0, 26, 7, 0},
+    {HyosSite::SelectTintTexture, 0xb5000474U, 0x89f793f4b7a4eb85ULL, 3, 0, 37, 176, 3},
+    {HyosSite::SelectTintFromReflect, 0xf942e7e8U, 0x1907999671adf1fbULL, 2, 0, 33, 39, 4},
+    {HyosSite::BindBufferRange, 0xf94c8aa8U, 0x42a98213f8075ac4ULL, 0, 0, 18, 7, 0},
+    {HyosSite::AcquireGlass, 0xb900a3e6U, 0x68f69213064ea88cULL, 21, 0, 25, 46, 2},
+    {HyosSite::AcquireCaller, 0x3600b000U, 0x6cd9dd15824f866eULL, 11, 0, 12, 48, 1},
+    {HyosSite::CaptureBounds, 0x2d0726caU, 0xe825574ef4866397ULL, 0, 0, 8, 49, 1},
+    {HyosSite::SetPipeline, 0xf90ca001U, 0x103fa6aeb2ec85abULL, 3, 0, 14, 7, 0},
+    {HyosSite::DownsampleClosure, 0xa9032018U, 0x74f375ee5c67070dULL, 11, 0, 25, 52, 3},
+    {HyosSite::ComposeTextures, 0xbd01dbe1U, 0xd6fd07f5852851efULL, 22, 0, 173, 179, 21},
+    {HyosSite::ComposeCaller, 0xbd055beaU, 0x81c865800fea595aULL, 2, 0, 16, 68, 1},
+    {HyosSite::DirectRenderCaller, 0xfd00ca81U, 0xf9bd74a4099eeac6ULL, 0, 0, 74, 7, 0},
+    {HyosSite::LeaseTexture, 0xf9009714U, 0x1bd0752ecac9cd5bULL, 23, 0, 28, 224, 2},
+    {HyosSite::RenewLease, 0xb4001802U, 0xe657e2d48d24232dULL, 6, 0, 24, 7, 0},
+    {HyosSite::FindTextureCaller, 0x39044909U, 0x1e8b2d70bdd7ca84ULL, 8, 0, 11, 71, 1},
+    {HyosSite::DensityUse, 0x1e20096bU, 0xcfe3d03a1ebb5aa1ULL, 9, 0, 10, 226, 2},
+    {HyosSite::QueryGlassCache, 0x394843f3U, 0x757f8d5925a8acfbULL, 12, 0, 52, 7, 0},
+    {HyosSite::AcquireQueryCaller, 0x911642e7U, 0xc72f255f297f34a3ULL, 0, 0, 20, 74, 1},
+    {HyosSite::AcquireQueryMiss, 0x14000aacU, 0x9209e708ff9e290aULL, 3, 0, 4, 7, 0},
+    {HyosSite::MaterialQueryCaller, 0x91164267U, 0x01515ed6c997ae78ULL, 3, 0, 19, 74, 1},
+    {HyosSite::MaterialQueryMiss, 0xf94493f7U, 0xf10fff30a56afd0cULL, 1, 1, 65, 202, 6},
+    {HyosSite::TryGetGlassCache, 0xa9400720U, 0xfd7163d42e7c7c35ULL, 15, 0, 18, 120, 1},
+    {HyosSite::SharedQueryCaller, 0x392343ffU, 0x0f0695f34923d35fULL, 8, 0, 20, 81, 1},
+    {HyosSite::SharedQueryResult, 0x3dc00ec0U, 0x36beaa6d023f411fULL, 1, 0, 9, 16, 1},
+    {HyosSite::PipelineLibraryUse, 0x91002323U, 0x7e723200ee3eb29aULL, 3, 0, 8, 16, 1},
+    {HyosSite::VulkanTextureValidate, 0xf9405400U, 0x0ecbb0d0563c5625ULL, 4, 0, 8, 7, 0},
+    {HyosSite::CreateCachedTarget, 0xf9005be7U, 0x928b7b809d36adc9ULL, 16, 0, 192, 220, 2},
+    {HyosSite::VulkanCopy, 0xa9405c3cU, 0x55b71269f8c16111ULL, 18, 0, 282, 123, 36},
+    {HyosSite::VulkanShaderReadable, 0xa9404c35U, 0xf6a58f9e65e40ec3ULL, 9, 0, 86, 159, 10},
 };
 namespace compact {
-constexpr bool kExtendedArguments = false;
+constexpr auto kBackdropAbi = HyosBackdropAbi::Compact;
 constexpr std::uint8_t kSignatureIndices[]{
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
@@ -556,7 +596,7 @@ constexpr FunctionOwner kFunctionOwners[]{
 };
 }
 namespace compactAlternate {
-constexpr bool kExtendedArguments = false;
+constexpr auto kBackdropAbi = HyosBackdropAbi::Compact;
 constexpr std::uint8_t kSignatureIndices[]{
     84, 1, 2, 3, 4, 5, 6, 85, 8, 86, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 87, 21, 22, 23, 24, 25, 26, 88, 28, 29, 30, 31,
@@ -569,7 +609,7 @@ constexpr auto& kControlFlow = compact::kControlFlow;
 constexpr auto& kFunctionOwners = compact::kFunctionOwners;
 }
 namespace extended {
-constexpr bool kExtendedArguments = true;
+constexpr auto kBackdropAbi = HyosBackdropAbi::Extended;
 constexpr std::uint8_t kSignatureIndices[]{
     97, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
     16, 17, 18, 19, 20, 21, 98, 23, 24, 25, 26, 99, 28, 29, 100, 101,
@@ -597,6 +637,44 @@ constexpr ControlFlow kControlFlow[]{
     {HyosSite::ComposeCaller, HyosSite::ComposeTextures, 52},
     {HyosSite::LayerAcquireCaller, HyosSite::AcquireGlass, 44},
     {HyosSite::LeaseTexture, HyosSite::FindTextureEntry, 44},
+    {HyosSite::FindTextureCaller, HyosSite::FindTextureEntry, 16},
+    {HyosSite::AcquireQueryCaller, HyosSite::QueryGlassCache, 40},
+    {HyosSite::MaterialQueryCaller, HyosSite::QueryGlassCache, 40},
+    {HyosSite::SharedQueryCaller, HyosSite::TryGetGlassCache, 68},
+    {HyosSite::MakeSubpassWithFormat, HyosSite::RenderTargetDestroy, 708},
+    {HyosSite::MipCopyCaller, HyosSite::BlitPassAddCopy, 80},
+};
+constexpr auto& kFunctionOwners = compact::kFunctionOwners;
+}
+namespace sharedTexture {
+constexpr auto kBackdropAbi = HyosBackdropAbi::SharedTexture;
+constexpr std::uint8_t kSignatureIndices[]{
+    120, 1, 2, 3, 121, 122, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 123, 124, 98, 23, 24, 25, 26, 125, 28, 29, 126, 127,
+    32, 128, 129, 130, 131, 132, 38, 133, 40, 41, 42, 43, 44, 45, 46, 47,
+    48, 49, 50, 134, 135, 136, 109, 137, 138, 57, 139, 140, 141, 142, 143, 144,
+    145, 146, 147, 148, 149, 69, 70, 71, 72, 150, 118, 151, 76, 77, 78, 152,
+    153, 81, 82, 83,
+};
+constexpr ControlFlow kControlFlow[]{
+    {HyosSite::RenderDrawCall, HyosSite::ReleaseReference, 4},
+    {HyosSite::LegacyPipelineCaller, HyosSite::LegacyPipeline, 0},
+    {HyosSite::ModernPipelineCaller, HyosSite::ModernPipeline, 0},
+    {HyosSite::CreatePipelineHandle, HyosSite::CopyDescriptor, 60},
+    {HyosSite::PipelineHandleInit, HyosSite::CopyDescriptor, 36},
+    {HyosSite::SelectTintFromReflect, HyosSite::BuildGlassTint, 28},
+    {HyosSite::SelectTintFromReflect, HyosSite::TextureCopy, 128},
+    {HyosSite::AcquireCaller, HyosSite::AcquireGlass, 36},
+    {HyosSite::LegacyEmplaceCaller, HyosSite::Emplace, 32},
+    {HyosSite::LegacyEmplaceCaller, HyosSite::RenderDrawCall, 48},
+    {HyosSite::ModernEmplaceCaller, HyosSite::Emplace, 32},
+    {HyosSite::LegacyBindCaller, HyosSite::LegacyBindRefract, 12},
+    {HyosSite::LegacyBindCaller, HyosSite::ReleaseReference, 20},
+    {HyosSite::ModernBindCaller, HyosSite::ModernBindRefract, 12},
+    {HyosSite::ModernBindCaller, HyosSite::ReleaseReference, 20},
+    {HyosSite::ComposeCaller, HyosSite::ComposeTextures, 52},
+    {HyosSite::LayerAcquireCaller, HyosSite::AcquireGlass, 44},
+    {HyosSite::LeaseTexture, HyosSite::FindTextureEntry, 52},
     {HyosSite::FindTextureCaller, HyosSite::FindTextureEntry, 16},
     {HyosSite::AcquireQueryCaller, HyosSite::QueryGlassCache, 40},
     {HyosSite::MaterialQueryCaller, HyosSite::QueryGlassCache, 40},
