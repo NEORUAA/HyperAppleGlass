@@ -68,7 +68,7 @@ struct SignatureSet {
     std::span<const std::uint8_t, kCount> signatureIndices;
     std::span<const ControlFlow> links;
     std::span<const FunctionOwner> owners;
-    bool extendedArguments;
+    HyosBackdropAbi backdropAbi;
 
     constexpr const Signature& signature(HyosSite site) const {
         return kSignatures[signatureIndices[index(site)]];
@@ -77,11 +77,13 @@ struct SignatureSet {
 
 constexpr auto kSignatureSets = std::array{
     SignatureSet{compact::kSignatureIndices, compact::kControlFlow,
-                 compact::kFunctionOwners, compact::kExtendedArguments},
+                 compact::kFunctionOwners, compact::kBackdropAbi},
     SignatureSet{compactAlternate::kSignatureIndices, compactAlternate::kControlFlow,
-                 compactAlternate::kFunctionOwners, compactAlternate::kExtendedArguments},
+                 compactAlternate::kFunctionOwners, compactAlternate::kBackdropAbi},
     SignatureSet{extended::kSignatureIndices, extended::kControlFlow,
-                 extended::kFunctionOwners, extended::kExtendedArguments},
+                 extended::kFunctionOwners, extended::kBackdropAbi},
+    SignatureSet{sharedTexture::kSignatureIndices, sharedTexture::kControlFlow,
+                 sharedTexture::kFunctionOwners, sharedTexture::kBackdropAbi},
 };
 
 // Each byte selects one signature for a profile. All profiles share a single text scan.
@@ -406,8 +408,8 @@ const void* HyosGlassProfile::afterCall(HyosSite site, std::size_t instructionOf
     return call ? reinterpret_cast<const void*>(pc + kInstructionBytes) : nullptr;
 }
 
-bool HyosGlassProfile::hasExtendedBackdropArguments() const {
-    return kSignatureSets[signatureSet_].extendedArguments;
+HyosBackdropAbi HyosGlassProfile::backdropAbi() const {
+    return kSignatureSets[signatureSet_].backdropAbi;
 }
 
 namespace {

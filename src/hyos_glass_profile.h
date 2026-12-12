@@ -16,6 +16,12 @@ enum class HyosSite : std::uint8_t {
     Count,
 };
 
+enum class HyosBackdropAbi : std::uint8_t {
+    Compact,
+    Extended,
+    SharedTexture, // Extended arguments plus a shared texture lease and a cache query flag.
+};
+
 struct HyosGlassProfile {
     std::array<std::uintptr_t, static_cast<std::size_t>(HyosSite::Count)> code{};
     const double* density = nullptr;
@@ -24,7 +30,7 @@ struct HyosGlassProfile {
     void* at(HyosSite site) const { return reinterpret_cast<void*>(address(site)); }
     void* at(HyosSite site, std::size_t verifiedBytes) const;
     const void* afterCall(HyosSite site, std::size_t instructionOffset) const;
-    bool hasExtendedBackdropArguments() const;
+    HyosBackdropAbi backdropAbi() const;
     explicit operator bool() const { return density != nullptr; }
 
 private:
